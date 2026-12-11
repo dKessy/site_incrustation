@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atelier · Incrustation</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="barre-haut">
+    <a class="logo" href="/"><span>◐</span> Incrustation</a>
+    <nav>
+      <a href="/" data-page="atelier">1. Atelier</a>
+      <a href="/studio" data-page="studio">2. Studio live</a>
+      <a href="/admin" data-page="admin" hidden>Admin</a>
+    </nav>
+    <div class="compte"></div>
+  </header>
+
+  <main>
+    <section class="carte">
+      <h1>Retirer les personnages d'une vidéo</h1>
+      <p class="discret" style="margin-top:-.2rem">
+        Envoyez un extrait : les personnages sont détourés puis effacés, et le décor est reconstruit
+        comme s'il n'y avait personne. Ensuite, ouvrez le résultat dans le <a href="/studio">Studio live</a>
+        pour vous y incruster avec votre webcam.
+      </p>
+
+      <form id="form-envoi">
+        <input type="file" id="fichier" accept="video/*,.mkv,.avi,.gif" hidden>
+        <div class="depot" id="depot" tabindex="0" role="button">
+          <strong id="depot-titre">Déposez une vidéo ici ou cliquez pour choisir</strong>
+          <small id="depot-info">MP4, MOV, MKV, WEBM, AVI…</small>
+        </div>
+
+        <div class="grille" style="margin-top:1rem">
+          <div class="champ">
+            <label for="type">Type de vidéo</label>
+            <select id="type" name="type">
+              <option value="reel">Vraie vidéo (personnes filmées)</option>
+              <option value="anime">Dessin animé / anime</option>
+              <option value="objet">Autre (animal, objet…)</option>
+            </select>
+          </div>
+          <div class="champ">
+            <label for="mode">Caméra</label>
+            <select id="mode" name="mode">
+              <option value="auto">Détection automatique</option>
+              <option value="fixe">Caméra fixe</option>
+              <option value="mobile">Caméra qui bouge</option>
+            </select>
+          </div>
+          <div class="champ">
+            <label for="debut">Début de l'extrait (secondes)</label>
+            <input type="number" id="debut" name="debut" min="0" step="0.1" value="0">
+          </div>
+          <div class="champ">
+            <label for="duree">Durée (secondes, <span id="duree-max">60</span> max)</label>
+            <input type="number" id="duree" name="duree" min="0" step="0.1" placeholder="tout">
+          </div>
+          <div class="champ">
+            <label for="largeur">Qualité</label>
+            <select id="largeur" name="largeur">
+              <option value="640">Rapide (640 px)</option>
+              <option value="960" selected>Normale (960 px)</option>
+              <option value="1280">Haute (1280 px)</option>
+              <option value="1920">Maximale (1920 px, lent)</option>
+            </select>
+          </div>
+          <div class="champ">
+            <label for="marge">Marge autour des personnages : <output id="marge-val">1.5</output> %</label>
+            <input type="range" id="marge" name="marge" min="0" max="6" step="0.5" value="1.5">
+          </div>
+        </div>
+        <p class="discret" style="font-size:.85rem">
+          Augmentez la marge si des contours ou des ombres des personnages restent visibles.
+        </p>
+
+        <div class="barre-progression" id="envoi-barre" hidden><span></span></div>
+        <div class="message erreur" id="envoi-erreur" hidden></div>
+        <div class="ligne" style="margin-top:.8rem">
+          <button class="primaire" id="envoyer" disabled>Lancer le traitement</button>
+          <small id="envoi-etat"></small>
+        </div>
+      </form>
+    </section>
+
+    <section style="margin-top:2rem">
+      <div class="ligne"><h2 style="margin:0">Mes vidéos</h2><span class="espace"></span><small id="file-info"></small></div>
+      <p class="discret" id="vide">Aucune vidéo pour l'instant.</p>
+      <div class="travaux" id="travaux"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/atelier.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+itsdangerous==2.2.0
+rembg[cpu]==2.0.91
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0

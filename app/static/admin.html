@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin · Incrustation</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="barre-haut">
+    <a class="logo" href="/"><span>◐</span> Incrustation</a>
+    <nav>
+      <a href="/" data-page="atelier">1. Atelier</a>
+      <a href="/studio" data-page="studio">2. Studio live</a>
+      <a href="/admin" data-page="admin" hidden>Admin</a>
+    </nav>
+    <div class="compte"></div>
+  </header>
+
+  <main>
+    <section class="carte">
+      <h1>Donner un accès</h1>
+      <p class="discret" style="margin-top:-.2rem">
+        Un mot de passe aléatoire est généré. Il n'est affiché qu'une seule fois : transmettez-le à la personne
+        par un moyen privé. Elle pourra le changer ensuite.
+      </p>
+      <form id="form-creer" class="ligne">
+        <input type="text" id="nom" placeholder="Identifiant (ex. : lucas)" required style="flex:1; min-width:180px; width:auto">
+        <button class="primaire">Créer l'accès</button>
+      </form>
+      <div class="message erreur" id="erreur" hidden style="margin-top:.8rem"></div>
+      <div id="resultat" hidden style="margin-top:1rem">
+        <label>Identifiant : <strong id="res-nom" style="color:var(--texte)"></strong> — mot de passe :</label>
+        <div class="ligne">
+          <div class="mdp-genere" id="res-mdp"></div>
+          <button id="copier">Copier</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="carte">
+      <h2>Utilisateurs</h2>
+      <div class="tableau">
+        <table>
+          <thead><tr><th>Identifiant</th><th>Créé le</th><th>Dernière connexion</th><th>Accès</th><th></th></tr></thead>
+          <tbody id="liste"></tbody>
+        </table>
+      </div>
+      <p class="discret" id="vide" hidden>Aucun utilisateur pour l'instant.</p>
+    </section>
+  </main>
+
+  <script type="module">
+    import { api, el, fmtDate, initNav } from "/static/commun.js";
+    await initNav("admin");
+    const $ = (id) => document.getElementById(id);
+
+    function montrer(nom, mdp) {
+      $("res-nom").textContent = nom;
+      $("res-mdp").textContent = mdp;
+      $("resultat").hidden = false;
+      $("copier").textContent = "Copier";
+    }
+    $("copier").addEventListener("click", async () => {
+      const texte = `Site : ${location.origin}\nIdentifiant : ${$("res-nom").textContent}\nMot de passe : ${$("res-mdp").textContent}`;
+      try { await navigator.clipboard.writeText(texte); $("copier").textContent = "Copié ✓"; }
+      catch { $("copier").textContent = "Sélectionnez et copiez"; }
+    });
+
+    $("form-creer").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      $("erreur").hidden = true;
+      try {
+        const r = await api("/api/admin/utilisateurs", { method: "POST", body: { nom: $("nom").value.trim() } });
+        montrer(r.nom, r.mdp);
+        $("nom").value = "";
+        charger();
+      } catch (ex) {
+        $("erreur").textContent = ex.message;
+        $("erreur").hidden = false;
+      }
+    });
+
+    async function charger() {
+      const liste = await api("/api/admin/utilisateurs");
+      $("vide").hidden = liste.length > 0;
+      $("liste").replaceChildren(...liste.map((u) => {
+        const url = `/api/admin/utilisateurs/${encodeURIComponent(u.nom)}`;
+        return el("tr", {},
+          el("td", {}, el("strong", {}, u.nom)),
+          el("td", {}, fmtDate(u.cree_le)),
+          el("td", {}, fmtDate(u.derniere_connexion)),
+          el("td", {}, el("label", { class: "case", style: "margin:0" },
+            el("input", { type: "checkbox", checked: !!u.actif, onchange: async (e) => {
+              await api(url + "/actif", { method: "POST", body: { actif: e.target.checked } });
+              charger();
+            } }), u.actif ? "Actif" : "Bloqué")),
+          el("td", {}, el("div", { class: "ligne", style: "justify-content:flex-end" },
+            el("button", { class: "petit", onclick: async () => {
+              if (!confirm(`Générer un nouveau mot de passe pour ${u.nom} ? L'ancien ne marchera plus.`)) return;
+              const r = await api(url + "/reinitialiser", { method: "POST" });
+              montrer(r.nom, r.mdp);
+              scrollTo({ top: 0, behavior: "smooth" });
+            } }, "Nouveau mot de passe"),
+            el("button", { class: "petit danger", onclick: async () => {
+              if (!confirm(`Supprimer définitivement l'accès de ${u.nom} ?`)) return;
+              await api(url, { method: "DELETE" });
+              charger();
+            } }, "Supprimer"))),
+        );
+      }));
+    }
+    charger();
+  </script>
+</body>
+</html>

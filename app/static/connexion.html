@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connexion · Incrustation</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="centre">
+    <form class="carte connexion" id="form">
+      <div class="logo"><span>◐</span> Incrustation</div>
+      <div class="champ">
+        <label for="nom">Identifiant</label>
+        <input type="text" id="nom" autocomplete="username" required autofocus>
+      </div>
+      <div class="champ" style="margin-top:.8rem">
+        <label for="mdp">Mot de passe</label>
+        <input type="password" id="mdp" autocomplete="current-password" required>
+      </div>
+      <div class="message erreur" id="erreur" style="margin-top:.8rem" hidden></div>
+      <button class="primaire" style="width:100%; margin-top:1rem">Se connecter</button>
+      <p class="discret" style="font-size:.85rem; margin-bottom:0">Les accès sont donnés par l'administrateur.</p>
+    </form>
+  </div>
+  <script type="module">
+    import { api } from "/static/commun.js";
+    const form = document.getElementById("form"), err = document.getElementById("erreur");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      try {
+        await api("/api/connexion", { method: "POST", body: { nom: form.nom.value.trim(), mdp: form.mdp.value } });
+        location.href = "/";
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+      }
+    });
+  </script>
+</body>
+</html>

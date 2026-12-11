@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studio live · Incrustation</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="barre-haut">
+    <a class="logo" href="/"><span>◐</span> Incrustation</a>
+    <nav>
+      <a href="/" data-page="atelier">1. Atelier</a>
+      <a href="/studio" data-page="studio">2. Studio live</a>
+      <a href="/admin" data-page="admin" hidden>Admin</a>
+    </nav>
+    <div class="compte"></div>
+  </header>
+
+  <main class="large">
+    <div class="studio">
+      <section>
+        <div class="scene-cadre">
+          <canvas id="scene" width="1280" height="720"></canvas>
+          <span class="indic-rec" id="indic-rec" hidden>● REC <span id="rec-temps">0:00</span></span>
+        </div>
+        <div class="transport">
+          <button id="lecture" class="primaire">▶ Lecture</button>
+          <button id="debut" title="Revenir au début">⏮</button>
+          <span class="temps" id="temps">0:00 / 0:00</span>
+          <input type="range" id="position" min="0" max="1000" value="0" aria-label="Position dans la vidéo">
+          <label class="case" style="margin:0"><input type="checkbox" id="boucle" checked> Boucle</label>
+          <button id="plein-ecran" title="Plein écran">⛶</button>
+        </div>
+        <p class="discret" style="font-size:.85rem">
+          Glissez votre silhouette pour la déplacer, molette (ou réglage « Taille ») pour la redimensionner.
+          La caméra fonctionne uniquement en <strong>https</strong> ou sur <strong>localhost</strong>.
+        </p>
+      </section>
+
+      <aside class="panneau">
+        <div class="carte">
+          <h3>1. Décor</h3>
+          <select id="choix-fond"></select>
+          <input type="file" id="fichier-fond" accept="video/*,image/*" hidden>
+          <small class="discret" id="info-fond"></small>
+        </div>
+
+        <div class="carte">
+          <h3>2. Caméra</h3>
+          <div class="ligne">
+            <button id="camera" class="primaire">Activer la caméra</button>
+            <select id="choix-camera" style="flex:1; width:auto" hidden></select>
+          </div>
+          <small class="discret" id="info-camera"></small>
+        </div>
+
+        <div class="carte">
+          <h3>3. Détourage de vous</h3>
+          <select id="methode" data-reg="methode">
+            <option value="ia">IA (sans fond vert)</option>
+            <option value="chroma">Fond vert / bleu</option>
+            <option value="aucun">Aucun (rectangle)</option>
+          </select>
+          <div id="reglages-ia">
+            <div class="reglage"><label>Seuil <output data-pour="seuil"></output></label><input type="range" data-reg="seuil" min="0.1" max="0.9" step="0.01"></div>
+            <div class="reglage"><label>Douceur des bords <output data-pour="douceur"></output></label><input type="range" data-reg="douceur" min="0.01" max="0.5" step="0.01"></div>
+            <div class="reglage"><label>Flou du contour <output data-pour="flou"></output></label><input type="range" data-reg="flou" min="0" max="10" step="0.5"></div>
+            <small class="discret" id="info-ia"></small>
+          </div>
+          <div id="reglages-chroma" hidden>
+            <div class="ligne reglage">
+              <label style="margin:0">Couleur du fond</label>
+              <input type="color" id="couleur-cle" value="#00ff00">
+              <button class="petit" id="auto-cle" title="Prendre la couleur dans les coins de l'image de la caméra">Détecter</button>
+            </div>
+            <div class="reglage"><label>Tolérance <output data-pour="tolerance"></output></label><input type="range" data-reg="tolerance" min="0" max="150" step="1"></div>
+            <div class="reglage"><label>Adoucissement <output data-pour="adoucissement"></output></label><input type="range" data-reg="adoucissement" min="1" max="100" step="1"></div>
+            <label class="case"><input type="checkbox" data-reg="despill"> Retirer les reflets verts</label>
+          </div>
+        </div>
+
+        <div class="carte">
+          <h3>4. Position et apparence</h3>
+          <div class="reglage"><label>Taille <output data-pour="echelle"></output></label><input type="range" data-reg="echelle" min="0.1" max="2" step="0.01"></div>
+          <div class="reglage"><label>Horizontal <output data-pour="x"></output></label><input type="range" data-reg="x" min="0" max="1" step="0.001"></div>
+          <div class="reglage"><label>Vertical (pieds) <output data-pour="y"></output></label><input type="range" data-reg="y" min="0" max="1.5" step="0.001"></div>
+          <div class="reglage"><label>Luminosité <output data-pour="lum"></output></label><input type="range" data-reg="lum" min="30" max="200" step="1"></div>
+          <div class="reglage"><label>Contraste <output data-pour="contraste"></output></label><input type="range" data-reg="contraste" min="30" max="200" step="1"></div>
+          <div class="reglage"><label>Saturation <output data-pour="satu"></output></label><input type="range" data-reg="satu" min="0" max="250" step="1"></div>
+          <div class="reglage"><label>Teinte <output data-pour="teinte"></output></label><input type="range" data-reg="teinte" min="-180" max="180" step="1"></div>
+          <label class="case"><input type="checkbox" data-reg="miroir"> Effet miroir</label>
+          <label class="case"><input type="checkbox" data-reg="ombre"> Ombre portée</label>
+          <label class="case"><input type="checkbox" data-reg="dessin"> Style dessin animé (couleurs simplifiées)</label>
+          <button class="petit" id="reinit" style="margin-top:.4rem">Réinitialiser</button>
+        </div>
+
+        <div class="carte">
+          <h3>5. Enregistrer</h3>
+          <label class="case"><input type="checkbox" id="rec-depuis-debut" checked> Repartir du début du décor</label>
+          <label class="case"><input type="checkbox" id="rec-micro"> Inclure mon micro (utilisez un casque)</label>
+          <button id="rec" class="rec" style="width:100%; margin-top:.4rem">● Enregistrer</button>
+          <div class="enregistrements" id="enregistrements"></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <script type="module" src="/static/studio.js"></script>
+</body>
+</html>
