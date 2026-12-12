@@ -63,6 +63,16 @@ app.add_middleware(SessionMiddleware, secret_key=_cle_secrete(), session_cookie=
                    max_age=14 * 24 * 3600, same_site="lax", https_only=HTTPS)
 app.mount("/static", StaticFiles(directory=STATIQUE), name="static")
 
+
+@app.middleware("http")
+async def sans_cache_statique(request: Request, call_next):
+    # Le navigateur doit revérifier les scripts et styles à chaque visite, sinon après une mise à jour
+    # il garde l'ancienne version (réponse 304 rapide si rien n'a changé).
+    reponse = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        reponse.headers["Cache-Control"] = "no-cache"
+    return reponse
+
 executeur = ThreadPoolExecutor(max_workers=int(os.environ.get("TRAVAUX_SIMULTANES", "1")))
 _verrou_etat = threading.Lock()
 

@@ -75,6 +75,14 @@ function chargerChoix(f) {
   majChoix();
 }
 
+vChoix.addEventListener("error", () => {
+  if (!vChoix.getAttribute("src")) return;
+  msgChoix.className = "message erreur";
+  msgChoix.textContent = "Votre navigateur ne sait pas lire ce format de vidéo, donc impossible de cliquer sur un personnage. " +
+    "Convertissez-la en MP4 (H.264), par exemple avec HandBrake ou un convertisseur en ligne, puis redéposez-la.";
+  msgChoix.hidden = false;
+});
+
 vChoix.addEventListener("loadedmetadata", () => {
   const d = parseFloat(form.debut.value) || 0;
   if (d > 0 && d < vChoix.duration) vChoix.currentTime = d;
