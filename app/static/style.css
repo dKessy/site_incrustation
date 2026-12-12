@@ -150,3 +150,20 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   main { padding: 1rem 16px 3rem; }
   .barre-haut { padding: .6rem 16px; }
 }
+
+/* ---------- choix d'un personnage précis */
+.carte.choix { background: var(--surface-2); margin-top: .6rem; }
+.choix-cadre { position: relative; background: #000; border-radius: 10px; overflow: hidden; cursor: crosshair; }
+.choix-cadre video { display: block; width: 100%; height: 55vh; max-height: 520px; object-fit: contain; }
+#choix-calque { position: absolute; pointer-events: none; }
+#choix-points span {
+  position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  background: var(--accent); border: 2px solid #fff; pointer-events: none;
+}
+.choix-attente {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: rgba(0,0,0,.7);
+  padding: .3rem .8rem; border-radius: 8px; font-size: .88rem; pointer-events: none;
+}
+.puce { display: inline-flex; gap: .3rem; align-items: center; background: var(--fond); border: 1px solid var(--bord); border-radius: 99px; padding: .15rem .25rem .15rem .7rem; font-size: .88rem; }
+.puce.hors { border-color: var(--erreur); color: #ffb3bb; }
+.puce button { padding: .05rem .45rem; border-radius: 99px; font-size: .8rem; }

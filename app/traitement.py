@@ -12,9 +12,11 @@
 """
 from __future__ import annotations
 
+import gc
 import json
 import math
 import subprocess
+import threading
 import warnings
 from pathlib import Path
 from typing import Callable
@@ -40,15 +42,17 @@ class Annule(Exception):
 
 
 _sessions: dict = {}
+_verrou_sessions = threading.Lock()
 
 
 def _session(type_video: str):
     from rembg import new_session
 
     nom = MODELES.get(type_video, MODELES["reel"])
-    if nom not in _sessions:
-        _sessions[nom] = new_session(nom)
-    return _sessions[nom]
+    with _verrou_sessions:
+        if nom not in _sessions:
+            _sessions[nom] = new_session(nom)
+        return _sessions[nom]
 
 
 # --------------------------------------------------------------------------- vidéo
@@ -154,7 +158,7 @@ class Encodeur:
 
 # --------------------------------------------------------------------------- détourage
 
-def _masque(img_bgr: np.ndarray, session, seuil: int, noyau) -> np.ndarray:
+def _masque(img_bgr: np.ndarray, session, seuil: int) -> np.ndarray:
     from PIL import Image
     from rembg import remove
 
@@ -162,10 +166,66 @@ def _masque(img_bgr: np.ndarray, session, seuil: int, noyau) -> np.ndarray:
     m = np.asarray(remove(rgb, session=session, only_mask=True))
     if m.ndim == 3:
         m = m[..., 0]
-    b = (m > seuil).astype(np.uint8) * 255
-    if noyau is not None:
-        b = cv2.dilate(b, noyau)
-    return b
+    return (m > seuil).astype(np.uint8) * 255
+
+
+# --------------------------------------------------------------------------- choix d'un personnage précis
+
+def _composante(m: np.ndarray, x: float, y: float) -> np.ndarray | None:
+    """Garde seulement la silhouette sous le point (x, y) (coordonnées de 0 à 1), ou la plus proche."""
+    nlab, lab = cv2.connectedComponents(m, connectivity=8)
+    if nlab <= 1:
+        return None
+    H, W = m.shape
+    xi, yi = min(W - 1, max(0, int(x * W))), min(H - 1, max(0, int(y * H)))
+    k = int(lab[yi, xi])
+    if k == 0:
+        ys, xs = np.nonzero(lab)
+        d2 = (xs - xi) ** 2 + (ys - yi) ** 2
+        j = int(np.argmin(d2))
+        if d2[j] > (0.06 * W) ** 2:
+            return None
+        k = int(lab[ys[j], xs[j]])
+    return (lab == k).astype(np.uint8) * 255
+
+
+def apercu_selection(img_bgr: np.ndarray, type_video: str, x: float, y: float, seuil: int = 110):
+    """Pour la page web : silhouette qui sera retenue si l'on clique en (x, y) sur cette image."""
+    return _composante(_masque(img_bgr, _session(type_video), seuil), x, y)
+
+
+def _suivre(brut, n: int, depart: int, sel0: np.ndarray, W: int, sortie) -> None:
+    """Suit un personnage d'image en image (en avant et en arrière) en gardant les silhouettes
+    qui recouvrent sa position précédente. Le résultat est ajouté dans `sortie`."""
+    r = max(3, int(0.04 * W))
+    noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)
+    sortie[depart] = np.maximum(sortie[depart], sel0)
+    for sens in (1, -1):
+        ref = sel0
+        taille = float((sel0 > 0).sum())  # taille habituelle du personnage, mise à jour lentement
+        i = depart + sens
+        while 0 <= i < n:
+            nlab, lab, stats, _ = cv2.connectedComponentsWithStats(np.asarray(brut[i]), connectivity=8)
+            if nlab > 1:
+                zone = cv2.dilate(ref, noyau) > 0
+                comptes = np.bincount(lab[zone], minlength=nlab)
+                comptes[0] = 0
+                aires = stats[:, cv2.CC_STAT_AREA]
+                candidats = sorted((k for k in range(1, nlab) if comptes[k] > 0), key=lambda k: -comptes[k])
+                garder, total = [], 0
+                for k in candidats:
+                    # le morceau qui recouvre le plus est toujours gardé ; les autres seulement s'ils
+                    # recouvrent bien la position précédente et que la silhouette ne gonfle pas
+                    if not garder or (comptes[k] >= 0.3 * aires[k] and total + aires[k] <= 1.4 * taille):
+                        garder.append(k)
+                        total += int(aires[k])
+                if garder:
+                    choisi = np.isin(lab, garder).astype(np.uint8) * 255
+                    sortie[i] = np.maximum(sortie[i], choisi)
+                    ref = choisi
+                    taille = 0.9 * taille + 0.1 * total
+            # si le personnage n'est plus visible, on garde sa dernière position pour le retrouver
+            i += sens
 
 
 # --------------------------------------------------------------------------- alignement des images
@@ -309,11 +369,12 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
     fps = info["fps"]
     n_max = int(math.ceil(duree * fps)) + 3
 
-    tmp_images, tmp_masques = dossier / "_images.npy", dossier / "_masques.npy"
+    tmp_images, tmp_masques, tmp_tous = dossier / "_images.npy", dossier / "_masques.npy", dossier / "_tous.npy"
     encodeurs: list[Encodeur] = []
+    images = masques = tous = al = plan = None
     try:
         images = np.lib.format.open_memmap(tmp_images, mode="w+", dtype=np.uint8, shape=(n_max, H, W, 3))
-        masques = np.lib.format.open_memmap(tmp_masques, mode="w+", dtype=np.uint8, shape=(n_max, H, W))
+        tous = np.lib.format.open_memmap(tmp_tous, mode="w+", dtype=np.uint8, shape=(n_max, H, W))
 
         progression(1, "Lecture de la vidéo")
         n = 0
@@ -331,14 +392,41 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
         marge = int(round(float(p.get("marge", 1.5)) / 100 * W))
         noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * marge + 1,) * 2) if marge > 0 else None
         seuil = int(p.get("seuil", 110))
+        cibles = p.get("cibles") or []
+        fin_detourage = 55 if cibles else 60
+        for i in range(n):
+            tous[i] = _masque(images[i], session, seuil)
+            progression(5 + (fin_detourage - 5) * (i + 1) / n, f"Détourage des personnages : image {i + 1}/{n}")
+
+        if cibles:
+            # Seulement les personnages choisis : on les retrouve là où l'utilisateur a cliqué, puis on les suit.
+            masques = np.lib.format.open_memmap(tmp_masques, mode="w+", dtype=np.uint8, shape=(n_max, H, W))
+            trouves = 0
+            for c, cible in enumerate(cibles):
+                depart = min(n - 1, max(0, int(round((float(cible["t"]) - debut) * fps))))
+                sel0 = _composante(np.asarray(tous[depart]), float(cible["x"]), float(cible["y"]))
+                if sel0 is None:
+                    continue
+                trouves += 1
+                progression(55 + 5 * c / len(cibles), f"Suivi du personnage {c + 1}/{len(cibles)}")
+                _suivre(tous, n, depart, sel0, W, masques)
+            if not trouves:
+                raise ValueError("Aucun personnage trouvé aux endroits cliqués. Cliquez bien au centre du personnage, "
+                                 "ou essayez un autre type de vidéo.")
+        else:
+            masques = tous
+
         couverture = 0.0
         for i in range(n):
-            masques[i] = _masque(images[i], session, seuil, noyau)
-            couverture += float((masques[i] > 0).mean())
-            progression(5 + 55 * (i + 1) / n, f"Détourage des personnages : image {i + 1}/{n}")
+            if noyau is not None:
+                masques[i] = cv2.dilate(np.asarray(masques[i]), noyau)
+                if masques is not tous:
+                    tous[i] = cv2.dilate(np.asarray(tous[i]), noyau)
+            couverture += float((np.asarray(masques[i]) > 0).mean())
         couverture /= n
 
-        al = Aligneur(images, masques)
+        # Le décor est analysé en ignorant tous les personnages, même ceux qu'on garde.
+        al = Aligneur(images, tous)
         mode = p.get("mode", "auto")
         if mode == "auto":
             progression(61, "Analyse du mouvement de la caméra")
@@ -347,7 +435,7 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
         plan = None
         if mode == "fixe":
             progression(63, "Reconstruction du décor vide")
-            plan = plan_vide(images, masques, n, H, W)
+            plan = plan_vide(images, tous, n, H, W)
 
         flou = max(3, (marge // 2) * 2 + 1)
         encodeurs = [
@@ -378,8 +466,14 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
     finally:
         for e in encodeurs:
             e.tuer()
-        for f in (tmp_images, tmp_masques):
-            f.unlink(missing_ok=True)
+        # Sous Windows, un fichier encore ouvert en mémoire ne peut pas être supprimé : on libère d'abord.
+        images = masques = tous = al = img = m = rempli = sel0 = None
+        gc.collect()
+        for f in (tmp_images, tmp_masques, tmp_tous):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     return {
         "mode": mode, "images": n, "largeur": W, "hauteur": H, "fps": round(fps, 3),

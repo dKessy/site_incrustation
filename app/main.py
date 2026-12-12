@@ -1,6 +1,7 @@
 """Serveur web : comptes (mots de passe générés par l'admin), envoi des vidéos, suivi des traitements."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import hmac
 import json
@@ -18,7 +19,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+import cv2
+import numpy as np
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -319,6 +322,20 @@ def _travail_autorise(id_: str, u: dict) -> dict:
 
 
 def _executer(id_: str) -> None:
+    try:
+        _executer_interne(id_)
+    finally:
+        # Une fois le traitement fini (ou planté), plus rien ne garde les fichiers temporaires ouverts.
+        gc.collect()
+        dossier = TRAVAUX / id_
+        for tmp in dossier.glob("_*.npy") if dossier.exists() else []:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _executer_interne(id_: str) -> None:
     etat = lire_etat(id_)
     if not etat or etat.get("statut") != "en_attente":
         return
@@ -369,10 +386,12 @@ async def creer_travail(
     duree: float = Form(0),
     marge: float = Form(1.5),
     largeur: int = Form(960),
+    cibles: str = Form(""),
 ):
     u = exiger(request)
     if type not in traitement.MODELES:
         raise HTTPException(400, "Type de vidéo inconnu.")
+    liste_cibles = _lire_cibles(cibles)
     if mode not in ("auto", "fixe", "mobile"):
         raise HTTPException(400, "Mode de caméra inconnu.")
     if largeur not in (640, 960, 1280, 1920):
@@ -408,11 +427,57 @@ async def creer_travail(
         "statut": "en_attente", "progression": 0, "message": "En attente",
         "source": {k: info[k] for k in ("largeur", "hauteur", "fps", "duree", "audio")},
         "params": {"fichier": f"source{ext}", "type": type, "mode": mode, "debut": debut,
-                   "duree": duree, "marge": marge, "largeur": largeur, "duree_max": DUREE_MAX},
+                   "duree": duree, "marge": marge, "largeur": largeur, "duree_max": DUREE_MAX,
+                   "cibles": liste_cibles},
     }
     (dossier / "etat.json").write_text(json.dumps(etat, ensure_ascii=False))
     executeur.submit(_executer, id_)
     return etat
+
+
+def _lire_cibles(texte: str) -> list[dict]:
+    """Points cliqués sur les personnages à effacer : [{"x": 0-1, "y": 0-1, "t": secondes}, ...]."""
+    if not texte.strip():
+        return []
+    try:
+        brut = json.loads(texte)
+        cibles = [{"x": float(c["x"]), "y": float(c["y"]), "t": float(c["t"])} for c in brut]
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(400, "Sélection des personnages invalide.")
+    if len(cibles) > 10 or any(not (0 <= c["x"] <= 1 and 0 <= c["y"] <= 1 and c["t"] >= 0) for c in cibles):
+        raise HTTPException(400, "Sélection des personnages invalide.")
+    return cibles
+
+
+@app.post("/api/selection")
+def apercu_selection(
+    request: Request,
+    image: UploadFile = File(...),
+    type: str = Form("reel"),
+    x: float = Form(...),
+    y: float = Form(...),
+):
+    """Reçoit l'image affichée et le point cliqué ; renvoie (en PNG) la silhouette qui sera effacée."""
+    exiger(request)
+    if type not in traitement.MODELES or not (0 <= x <= 1 and 0 <= y <= 1):
+        raise HTTPException(400, "Paramètres invalides.")
+    donnees = image.file.read(15 * 1024 * 1024 + 1)
+    if len(donnees) > 15 * 1024 * 1024:
+        raise HTTPException(413, "Image trop lourde.")
+    img = cv2.imdecode(np.frombuffer(donnees, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise HTTPException(400, "Image illisible.")
+    m = traitement.apercu_selection(img, type, x, y)
+    if m is None:
+        raise HTTPException(422, "Aucun personnage trouvé à cet endroit. Cliquez au centre du personnage, "
+                                 "ou changez le type de vidéo.")
+    calque = np.zeros((*m.shape, 4), np.uint8)
+    calque[..., :3] = (255, 92, 124)  # BGR : violet
+    calque[..., 3] = (m > 0) * 150
+    contour = cv2.morphologyEx(m, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0
+    calque[contour] = (255, 255, 255, 255)
+    ok, png = cv2.imencode(".png", calque)
+    return Response(png.tobytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/travaux")

@@ -38,7 +38,148 @@ function choisir(f) {
     }
     URL.revokeObjectURL(v.src);
   };
+  chargerChoix(f);
 }
+
+// ------------------------------------------------------------------ choix des personnages à effacer
+const zoneChoix = document.getElementById("choix-zone");
+const cadre = document.getElementById("choix-cadre");
+const vChoix = document.getElementById("choix-video");
+const calque = document.getElementById("choix-calque");
+const points = document.getElementById("choix-points");
+const attente = document.getElementById("choix-attente");
+const msgChoix = document.getElementById("choix-msg");
+const posChoix = document.getElementById("choix-position");
+const btnChoix = document.getElementById("choix-lecture");
+let cibles = []; // { x, y, t, calque }
+let urlChoix = null;
+
+const modeChoix = () => form.querySelector('input[name="qui"]:checked').value === "choix";
+form.querySelectorAll('input[name="qui"]').forEach((r) => r.addEventListener("change", () => {
+  zoneChoix.hidden = !modeChoix();
+  majChoix();
+}));
+
+function chargerChoix(f) {
+  cibles.forEach((c) => URL.revokeObjectURL(c.calque));
+  cibles = [];
+  if (urlChoix) URL.revokeObjectURL(urlChoix);
+  urlChoix = URL.createObjectURL(f);
+  vChoix.src = urlChoix;
+  cadre.hidden = false;
+  document.getElementById("choix-transport").hidden = false;
+  document.getElementById("choix-aide").textContent =
+    "Mettez la vidéo sur un moment où le personnage est bien visible, puis cliquez au centre de lui. " +
+    "Il se colore en violet : c'est lui qui sera effacé, et il sera suivi dans tout l'extrait. Vous pouvez en choisir plusieurs.";
+  msgChoix.hidden = true;
+  majChoix();
+}
+
+vChoix.addEventListener("loadedmetadata", () => {
+  const d = parseFloat(form.debut.value) || 0;
+  if (d > 0 && d < vChoix.duration) vChoix.currentTime = d;
+  majChoix();
+});
+form.debut.addEventListener("change", () => {
+  const d = parseFloat(form.debut.value) || 0;
+  if (vChoix.duration && d < vChoix.duration) vChoix.currentTime = d;
+  majChoix();
+});
+form.duree.addEventListener("change", majChoix);
+form.type.addEventListener("change", () => {
+  if (cibles.length) {
+    msgChoix.className = "message";
+    msgChoix.textContent = "Type de vidéo changé : si un personnage n'est plus bien détecté, supprimez-le et recliquez dessus.";
+    msgChoix.hidden = false;
+  }
+});
+
+btnChoix.addEventListener("click", () => (vChoix.paused ? vChoix.play() : vChoix.pause()));
+vChoix.addEventListener("play", () => (btnChoix.textContent = "⏸"));
+vChoix.addEventListener("pause", () => (btnChoix.textContent = "▶"));
+vChoix.addEventListener("timeupdate", majChoix);
+vChoix.addEventListener("seeked", majChoix);
+posChoix.addEventListener("input", () => { if (vChoix.duration) vChoix.currentTime = (posChoix.value / 1000) * vChoix.duration; });
+addEventListener("resize", majChoix);
+
+// zone réellement occupée par l'image dans le lecteur (bandes noires exclues)
+function rectImage() {
+  const w0 = vChoix.clientWidth, h0 = vChoix.clientHeight, vw = vChoix.videoWidth, vh = vChoix.videoHeight;
+  if (!vw || !vh) return null;
+  const s = Math.min(w0 / vw, h0 / vh);
+  return { x: (w0 - vw * s) / 2, y: (h0 - vh * s) / 2, w: vw * s, h: vh * s };
+}
+
+function plageTraitee() {
+  const d = parseFloat(form.debut.value) || 0;
+  const duree = Math.min(parseFloat(form.duree.value) || Infinity, moi.duree_max);
+  return [d, d + duree];
+}
+
+function majChoix() {
+  const t = vChoix.currentTime || 0;
+  document.getElementById("choix-temps").textContent = `${fmtTemps(t)} / ${fmtTemps(vChoix.duration)}`;
+  if (vChoix.duration) posChoix.value = (1000 * t) / vChoix.duration;
+  const r = rectImage();
+  const visibles = r ? cibles.filter((c) => Math.abs(c.t - t) < 0.25) : [];
+  points.replaceChildren(...visibles.map((c) => el("span", { style: `left:${r.x + c.x * r.w}px; top:${r.y + c.y * r.h}px` })));
+  const proche = visibles.sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))[0];
+  calque.hidden = !proche;
+  if (proche) {
+    if (calque.getAttribute("src") !== proche.calque) calque.src = proche.calque;
+    Object.assign(calque.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+  }
+  const [a, b] = plageTraitee();
+  document.getElementById("choix-liste").replaceChildren(...cibles.map((c, i) => {
+    const hors = c.t < a - 0.05 || c.t > b + 0.05;
+    return el("span", { class: "puce" + (hors ? " hors" : ""), title: hors ? "Ce moment est en dehors de l'extrait traité" : "" },
+      el("a", { href: "#", onclick: (e) => { e.preventDefault(); vChoix.pause(); vChoix.currentTime = c.t; } },
+        `Personnage ${i + 1} · ${fmtTemps(c.t)}${hors ? " (hors extrait)" : ""}`),
+      el("button", { type: "button", title: "Retirer", onclick: () => { URL.revokeObjectURL(c.calque); cibles.splice(i, 1); majChoix(); } }, "✕"));
+  }));
+}
+
+cadre.addEventListener("click", async (e) => {
+  const r = rectImage();
+  if (!r || !attente.hidden) return;
+  const b = vChoix.getBoundingClientRect();
+  const x = (e.clientX - b.left - r.x) / r.w, y = (e.clientY - b.top - r.y) / r.h;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  vChoix.pause();
+  const t = vChoix.currentTime;
+  if (cibles.length >= 10) { msgChoix.className = "message erreur"; msgChoix.textContent = "10 personnages maximum."; msgChoix.hidden = false; return; }
+
+  // on envoie l'image affichée pour voir quelle silhouette sera retenue
+  const c = document.createElement("canvas");
+  const f = Math.min(1, 960 / vChoix.videoWidth);
+  c.width = Math.round(vChoix.videoWidth * f);
+  c.height = Math.round(vChoix.videoHeight * f);
+  c.getContext("2d").drawImage(vChoix, 0, 0, c.width, c.height);
+  const image = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
+  const fd = new FormData();
+  fd.append("image", image, "image.jpg");
+  fd.append("type", form.type.value);
+  fd.append("x", x);
+  fd.append("y", y);
+  attente.hidden = false;
+  msgChoix.hidden = true;
+  try {
+    const rep = await fetch("/api/selection", { method: "POST", body: fd, credentials: "same-origin" });
+    if (rep.status === 401) return (location.href = "/connexion");
+    if (!rep.ok) {
+      const j = await rep.json().catch(() => null);
+      throw new Error(messageErreur(j, rep.status));
+    }
+    cibles.push({ x, y, t, calque: URL.createObjectURL(await rep.blob()) });
+  } catch (err) {
+    msgChoix.className = "message erreur";
+    msgChoix.textContent = err.message;
+    msgChoix.hidden = false;
+  } finally {
+    attente.hidden = true;
+    majChoix();
+  }
+});
 
 depot.addEventListener("click", () => champFichier.click());
 depot.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && champFichier.click());
@@ -51,9 +192,26 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   if (!fichier) return;
   erreur.hidden = true;
+  if (modeChoix()) {
+    const [a, b] = plageTraitee();
+    const valides = cibles.filter((c) => c.t >= a - 0.05 && c.t <= b + 0.05);
+    if (!valides.length) {
+      erreur.textContent = cibles.length
+        ? "Les personnages choisis sont en dehors de l'extrait traité (vérifiez le début et la durée)."
+        : "Cliquez sur au moins un personnage dans la vidéo, ou choisissez « Tous les personnages ».";
+      erreur.hidden = false;
+      return;
+    }
+  }
   const fd = new FormData();
   fd.append("fichier", fichier);
   for (const nom of ["type", "mode", "debut", "duree", "largeur", "marge"]) fd.append(nom, form[nom].value || "0");
+  if (modeChoix()) {
+    const [a, b] = plageTraitee();
+    fd.append("cibles", JSON.stringify(cibles
+      .filter((c) => c.t >= a - 0.05 && c.t <= b + 0.05)
+      .map(({ x, y, t }) => ({ x, y, t }))));
+  }
 
   const xhr = new XMLHttpRequest();
   xhr.open("POST", "/api/travaux");
@@ -153,7 +311,9 @@ function majCarte(t) {
   const p = t.params;
   const r = t.resultat;
   c.meta.textContent = [
-    TYPES[p.type], r ? MODES[r.mode] + (p.mode === "auto" ? " (détectée)" : "") : MODES[p.mode],
+    TYPES[p.type],
+    p.cibles?.length ? `${p.cibles.length} personnage${p.cibles.length > 1 ? "s" : ""} choisi${p.cibles.length > 1 ? "s" : ""}` : "tous les personnages",
+    r ? MODES[r.mode] + (p.mode === "auto" ? " (détectée)" : "") : MODES[p.mode],
     r ? `${r.duree} s · ${r.largeur}×${r.hauteur}` : null,
     moi.admin && moi.auth ? `par ${t.proprietaire}` : null, fmtDate(t.cree_le),
   ].filter(Boolean).join(" · ");

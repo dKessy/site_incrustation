@@ -76,6 +76,32 @@
           Augmentez la marge si des contours ou des ombres des personnages restent visibles.
         </p>
 
+        <div class="champ" style="margin-top:1rem">
+          <label>Personnages à effacer</label>
+          <div class="ligne" style="gap:1.2rem">
+            <label class="case"><input type="radio" name="qui" value="tous" checked> Tous les personnages</label>
+            <label class="case"><input type="radio" name="qui" value="choix"> Seulement ceux que je choisis</label>
+          </div>
+        </div>
+        <div class="carte choix" id="choix-zone" hidden>
+          <p class="discret" id="choix-aide" style="margin-top:0">
+            Choisissez d'abord une vidéo ci-dessus.
+          </p>
+          <div class="choix-cadre" id="choix-cadre" hidden>
+            <video id="choix-video" muted playsinline preload="auto"></video>
+            <img id="choix-calque" alt="" hidden>
+            <div id="choix-points"></div>
+            <div class="choix-attente" id="choix-attente" hidden>Recherche du personnage…</div>
+          </div>
+          <div class="transport" id="choix-transport" hidden>
+            <button type="button" id="choix-lecture">▶</button>
+            <span class="temps" id="choix-temps">0:00 / 0:00</span>
+            <input type="range" id="choix-position" min="0" max="1000" value="0" aria-label="Position">
+          </div>
+          <div class="ligne" id="choix-liste" style="margin-top:.6rem"></div>
+          <div class="message erreur" id="choix-msg" style="margin-top:.6rem" hidden></div>
+        </div>
+
         <div class="barre-progression" id="envoi-barre" hidden><span></span></div>
         <div class="message erreur" id="envoi-erreur" hidden></div>
         <div class="ligne" style="margin-top:.8rem">
