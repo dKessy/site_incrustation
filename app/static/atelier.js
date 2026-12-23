@@ -17,8 +17,23 @@ let fichier = null;
 const selSelection = document.getElementById("selection");
 const selFond = document.getElementById("fond");
 const champMasque = document.getElementById("masque");
-if (!moi.capacites.sam2) { selSelection.options[0].disabled = true; selSelection.value = "auto"; }
-if (!moi.capacites.propainter) { selFond.options[0].disabled = true; selFond.value = "rapide"; }
+if (!moi.capacites.sam2) {
+  selSelection.options[0].disabled = true;
+  selSelection.options[0].textContent = "Au clic (SAM 2) : non installé";
+  selSelection.value = "auto";
+}
+if (!moi.capacites.propainter) {
+  selFond.options[0].disabled = true;
+  selFond.options[0].textContent = "IA ProPainter : non installé";
+  selFond.value = "rapide";
+}
+if (!moi.capacites.sam2 || !moi.capacites.propainter) {
+  const manque = [!moi.capacites.sam2 && "SAM 2 (choisir une personne au clic)", !moi.capacites.propainter && "ProPainter (clean plate IA)"].filter(Boolean);
+  const info = el("p", { class: "message", style: "margin-top:.8rem" },
+    `Non installé sur ce serveur : ${manque.join(" et ")}. Voir « Outils d'IA » dans le README pour les installer. ` +
+    "En attendant, choisissez « Toutes (automatique) » puis « Seulement ceux que je choisis » pour cliquer sur un personnage dans la vidéo.");
+  document.getElementById("aide-selection").closest("p").after(info);
+}
 function majChamps() {
   const s = selSelection.value;
   document.getElementById("champ-type").hidden = s !== "auto";

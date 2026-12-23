@@ -425,6 +425,9 @@ def _executer_interne(id_: str, etape: str) -> None:
 
 @app.on_event("startup")
 def reprise() -> None:
+    # Vérifie dès le démarrage quels outils d'IA sont installés (charger PyTorch prend quelques secondes),
+    # pour que la première page ouverte ne reste pas figée.
+    threading.Thread(target=capacites, daemon=True).start()
     for d in TRAVAUX.iterdir():
         e = lire_etat(d.name) if d.is_dir() else None
         if e and e.get("supprimer"):
