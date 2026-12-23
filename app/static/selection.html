@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sélection · Incrustation</title>
+  <link rel="stylesheet" href="/static/style.css?v=3">
+</head>
+<body>
+  <header class="barre-haut">
+    <a class="logo" href="/"><span>◐</span> Incrustation</a>
+    <nav>
+      <a href="/" data-page="atelier">1. Atelier</a>
+      <a href="/studio" data-page="studio">2. Studio live</a>
+      <a href="/admin" data-page="admin" hidden>Admin</a>
+    </nav>
+    <div class="compte"></div>
+  </header>
+
+  <main class="large">
+    <div class="ligne" style="margin-bottom:.8rem">
+      <a href="/" class="bouton petit">← Atelier</a>
+      <h1 style="margin:0; font-size:1.2rem" id="titre">Sélection des personnes</h1>
+    </div>
+
+    <div class="studio">
+      <section>
+        <div class="scene-cadre selection-cadre">
+          <canvas id="vue" width="960" height="540"></canvas>
+          <div class="chargement" id="chargement" hidden>Calcul du masque…</div>
+        </div>
+        <div class="transport">
+          <button id="prec" title="Image précédente (←)">◀</button>
+          <input type="range" id="curseur" min="0" max="0" value="0" aria-label="Image">
+          <button id="suiv" title="Image suivante (→)">▶</button>
+          <span class="temps" id="pos">0 / 0</span>
+        </div>
+        <p class="discret" style="font-size:.85rem">
+          <strong>Clic</strong> sur une personne pour la sélectionner. Si le masque déborde ou en oublie,
+          passez en mode <strong>Retirer</strong> (ou clic droit) et cliquez sur la zone en trop.
+          Ajoutez des clics sur d'autres images pour corriger le suivi. Raccourcis : ← → pour changer
+          d'image, Ctrl+Z pour annuler.
+        </p>
+      </section>
+
+      <aside class="panneau">
+        <div class="carte">
+          <h3>1. Personnes à enlever</h3>
+          <div id="objets"></div>
+          <button class="petit" id="ajouter-objet" style="margin-top:.5rem">+ Ajouter une personne</button>
+          <div class="ligne" style="margin-top:.8rem">
+            <div class="bascule" role="group" aria-label="Outil">
+              <button id="outil-plus" class="actif">＋ Ajouter</button>
+              <button id="outil-moins">− Retirer</button>
+            </div>
+          </div>
+          <div class="ligne" style="margin-top:.5rem">
+            <button class="petit" id="annuler">↶ Annuler le clic</button>
+            <button class="petit" id="effacer-image">Effacer cette image</button>
+          </div>
+          <small class="discret" id="info-sam"></small>
+        </div>
+
+        <div class="carte">
+          <h3>2. Suivi sur toute la vidéo</h3>
+          <p class="discret" style="font-size:.85rem; margin-top:0">
+            SAM 2 suit les personnes sélectionnées d'image en image, comme le Roto Brush.
+          </p>
+          <button class="primaire" id="suivre" style="width:100%">Suivre sur toute la vidéo</button>
+          <div id="etat-suivi" hidden>
+            <div class="barre-progression"><span></span></div>
+            <small></small>
+          </div>
+          <div id="verif" hidden style="margin-top:.7rem">
+            <label class="case"><input type="checkbox" id="voir-suivi" checked> Afficher le suivi sur l'image</label>
+            <video id="roto" controls muted playsinline loop style="width:100%; border-radius:8px; margin-top:.3rem"></video>
+            <small class="discret">Le violet montre ce qui sera effacé. Si une image est ratée, ajoutez-y un clic puis relancez le suivi.</small>
+          </div>
+        </div>
+
+        <div class="carte">
+          <h3>3. Clean plate</h3>
+          <div class="champ">
+            <label for="fond">Reconstruction du fond</label>
+            <select id="fond">
+              <option value="propainter">IA ProPainter (meilleure qualité, lent)</option>
+              <option value="rapide">Rapide</option>
+            </select>
+          </div>
+          <div class="champ" style="margin-top:.6rem">
+            <label for="marge">Marge autour des personnes : <output id="marge-val">1</output> %</label>
+            <input type="range" id="marge" min="0" max="6" step="0.5" value="1">
+          </div>
+          <button class="primaire" id="nettoyer" style="width:100%; margin-top:.6rem" disabled>Créer le clean plate</button>
+          <div id="etat-fond" hidden>
+            <div class="barre-progression"><span></span></div>
+            <small></small>
+          </div>
+          <a class="bouton petit" id="voir-resultat" href="/" hidden style="margin-top:.6rem">Voir le résultat dans l'Atelier</a>
+        </div>
+        <div class="message erreur" id="erreur" hidden style="margin-top:.7rem"></div>
+      </aside>
+    </div>
+  </main>
+
+  <script type="module" src="/static/selection.js?v=3"></script>
+</body>
+</html>

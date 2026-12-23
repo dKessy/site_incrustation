@@ -2,8 +2,15 @@
 
 Site web pour s'amuser à **s'incruster dans des vidéos ou des dessins animés** :
 
-1. **Atelier** : vous envoyez un extrait vidéo. Le site détoure les personnages, les efface et
-   reconstruit le décor comme s'il n'y avait personne.
+1. **Atelier** : vous envoyez un extrait vidéo et choisissez qui enlever :
+   - **au clic (SAM 2)** : vous cliquez sur la ou les personnes dans l'image, le masque s'affiche
+     tout de suite, puis l'IA les suit sur toute la vidéo (rotoscopie, comme le Roto Brush
+     d'After Effects). Vous vérifiez le suivi et corrigez par des clics si besoin ;
+   - **automatiquement** : toutes les personnes détectées ;
+   - **masque importé** : votre propre masque (par exemple fait avec Roto Brush), en vidéo noir et blanc.
+
+   Puis le décor est reconstruit comme s'il n'y avait personne (**clean plate**), au choix avec
+   l'IA **ProPainter** (meilleure qualité) ou avec la méthode rapide.
 2. **Studio live** : vous choisissez ce décor, activez votre webcam, et vous apparaissez dedans
    en temps réel, détouré par IA (sans fond vert) ou avec un fond vert. Vous pouvez vous déplacer,
    vous redimensionner, ajuster la lumière, et enregistrer le résultat.
@@ -54,6 +61,36 @@ uvicorn app.main:app --port 8000
 
 Au premier traitement, le modèle de détourage est téléchargé automatiquement (170 Mo environ).
 
+### Outils d'IA (SAM 2 et ProPainter)
+
+Avec Docker, ils sont installés automatiquement. Avec Python, après les étapes ci-dessus :
+
+```bash
+pip install -r requirements-ia.txt
+```
+
+```bash
+pip install --no-build-isolation "git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4"
+```
+
+```bash
+git clone https://github.com/sczhou/ProPainter ext/ProPainter
+```
+
+Les modèles (environ 150 Mo pour SAM 2, 200 Mo pour ProPainter) sont téléchargés au premier usage
+dans `data/modeles/`.
+
+**Vitesse** : sans carte graphique, comptez environ 1 à 7 secondes par image pour le suivi SAM 2
+et plusieurs secondes par image pour ProPainter (calculé en 640 px, seule la zone effacée est
+recollée sur l'image en pleine qualité). Avec une carte graphique **NVIDIA**, c'est 10 à 50 fois
+plus rapide :
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+```
+
+(prérequis : pilote NVIDIA et NVIDIA Container Toolkit ; sous Windows, Docker Desktop avec WSL 2).
+
 ## Activer les comptes (mots de passe)
 
 Copiez `.env.exemple` en `.env` et définissez un mot de passe admin :
@@ -84,6 +121,20 @@ en clair, et les essais de connexion sont limités (8 échecs en 15 minutes par 
 
 ## Conseils pour de bons résultats
 
+**Sélection au clic (SAM 2)**
+
+1. Sur l'image affichée, cliquez sur la personne : son masque apparaît en couleur.
+2. S'il manque une partie (vélo, sac…), cliquez dessus aussi. S'il déborde, passez en mode
+   **Retirer** (ou clic droit) et cliquez sur la zone en trop.
+3. Plusieurs personnes à enlever : « + Ajouter une personne » pour chacune.
+4. **Suivre sur toute la vidéo**, puis vérifiez avec l'aperçu violet. Sur une image ratée,
+   ajoutez un clic et relancez le suivi.
+5. **Créer le clean plate**.
+
+**Masque importé** : une vidéo de même durée que l'extrait, blanc sur ce qu'il faut enlever et noir
+ailleurs (dans After Effects : Roto Brush puis export du canal alpha ou d'un calque « Track Matte »
+en noir et blanc).
+
 **Atelier (effacer les personnages)**
 
 | Réglage | Quand l'utiliser |
@@ -91,6 +142,7 @@ en clair, et les essais de connexion sont limités (8 échecs en 15 minutes par 
 | Type « Vraie vidéo » | Personnes filmées (modèle spécialisé humains). |
 | Type « Dessin animé » | Personnages dessinés, anime (plus lent : environ 1 s par image). |
 | Type « Autre » | Animaux, objets. |
+| Clean plate IA ProPainter | Le meilleur résultat, y compris caméra qui bouge et décors complexes. Lent sans carte graphique. |
 | Caméra fixe | Plan sans mouvement de caméra : le décor est reconstruit à partir des moments où chaque zone est visible. Résultat le plus propre. |
 | Caméra qui bouge | Panoramiques : le décor caché est récupéré dans les images voisines alignées. |
 | Marge | À augmenter si des contours ou des ombres des personnages restent visibles. |
@@ -120,16 +172,28 @@ personnages se déplacent. La durée est limitée à 60 s par extrait (`MAX_DURE
 | `TRAVAUX_SIMULTANES` | `1` | Nombre de vidéos traitées en même temps. |
 | `SECRET_KEY` | auto | Clé des cookies de session (générée et gardée dans `data/` sinon). |
 | `DATA_DIR` | `./data` | Dossier des vidéos, comptes et modèles. |
+| `SAM2_MODELE` | `auto` | `tiny`, `small`, `base_plus` ou `large` (auto : tiny sans carte graphique, base_plus avec). |
+| `PROPAINTER_LARGEUR_CPU` / `_GPU` | `640` / `1280` | Largeur de calcul de ProPainter. |
+| `PROPAINTER_DIR` | `ext/ProPainter` | Dossier du code de ProPainter. |
 
 ## Organisation du code
 
 ```
 app/
   main.py         serveur FastAPI : comptes, envoi des vidéos, file de traitement
-  traitement.py   détourage (rembg) + reconstruction du fond (OpenCV) + encodage (ffmpeg)
+  traitement.py   préparation, détourage (rembg), reconstruction rapide (OpenCV), encodage (ffmpeg)
+  ia/
+    rotoscopie.py   SAM 2 : masque au clic et suivi sur la vidéo
+    clean_plate.py  ProPainter : reconstruction du décor
   static/
+    selection.html, selection.js  sélection au clic et vérification du suivi
     index.html, atelier.js     page Atelier
     studio.html, studio.js     Studio live (webcam + MediaPipe dans le navigateur)
     admin.html                 gestion des accès
     connexion.html, commun.js, style.css
 ```
+
+## Licences des modèles d'IA
+
+- **SAM 2** (Meta) : licence Apache 2.0.
+- **ProPainter** (S-Lab, NTU) : licence S-Lab 1.0, **usage non commercial uniquement**.

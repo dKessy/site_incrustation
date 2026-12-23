@@ -9,12 +9,17 @@
        - caméra qui bouge : pour chaque image, on va chercher le fond caché dans les images voisines
          (alignées par homographie) puis on comble le reste par inpainting ;
   4. encodage : fond.mp4 (avec le son d'origine), masque.mp4, original.mp4 et une miniature.
+
+Le travail se fait en trois étapes : preparer() découpe la vidéo en images, suivre() (optionnel)
+fait la rotoscopie avec SAM 2 sur les personnes cliquées, traiter() calcule les masques et le fond
+(méthode rapide ci-dessous, ou clean plate IA ProPainter dans ia/clean_plate.py).
 """
 from __future__ import annotations
 
 import gc
 import json
 import math
+import shutil
 import subprocess
 import threading
 import warnings
@@ -354,12 +359,12 @@ def remplir_mobile(i: int, images, masques, al: Aligneur, n: int, H: int, W: int
     return img
 
 
-# --------------------------------------------------------------------------- point d'entrée
+# --------------------------------------------------------------------------- étape 1 : préparation
 
-def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
+def preparer(dossier: Path, p: dict, progression: Progression) -> dict:
+    """Découpe l'extrait choisi en images JPEG (dossier images/), utilisées par toutes les étapes suivantes."""
     source = dossier / p["fichier"]
     info = sonder(source)
-
     debut = max(0.0, float(p.get("debut") or 0))
     if info["duree"] and debut >= info["duree"]:
         raise ValueError(f"Le début ({debut:.1f} s) est après la fin de la vidéo ({info['duree']:.1f} s).")
@@ -367,99 +372,204 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
     duree = min(float(p.get("duree") or restant), restant, float(p["duree_max"]))
     W, H = dimensions(info["largeur"], info["hauteur"], int(p.get("largeur") or 960))
     fps = info["fps"]
+
+    dossier_images = dossier / "images"
+    shutil.rmtree(dossier_images, ignore_errors=True)
+    dossier_images.mkdir()
+    progression(5, "Découpage de la vidéo en images")
     n_max = int(math.ceil(duree * fps)) + 3
+    n = 0
+    for img in _lire_images(source, debut, duree, W, H, fps):
+        if n >= n_max:
+            break
+        cv2.imwrite(str(dossier_images / f"{n:05d}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        n += 1
+        if n % 10 == 0:
+            progression(5 + 90 * min(1, n / n_max), f"Découpage de la vidéo en images : {n}")
+    if n == 0:
+        raise ValueError("Impossible de lire des images dans cette vidéo.")
+    return {"n": n, "largeur": W, "hauteur": H, "fps": fps, "debut": debut, "duree": n / fps, "audio": info["audio"]}
+
+
+def _image(dossier: Path, i: int) -> np.ndarray:
+    return cv2.imread(str(dossier / "images" / f"{i:05d}.jpg"))
+
+
+# --------------------------------------------------------------------------- étape 2 : suivi SAM 2
+
+def suivre(dossier: Path, v: dict, objets: list[dict], progression: Progression) -> dict:
+    """Rotoscopie : suit les personnes cliquées sur toute la vidéo, enregistre masques/ et roto.mp4."""
+    from .ia import rotoscopie
+
+    n, W, H = v["n"], v["largeur"], v["hauteur"]
+    union = rotoscopie.suivre(dossier / "images", n, objets, lambda pct, msg: progression(pct * 0.9, msg))
+
+    dossier_m = dossier / "masques"
+    shutil.rmtree(dossier_m, ignore_errors=True)
+    dossier_m.mkdir()
+    enc = Encodeur(dossier / "roto.mp4", W, H, v["fps"])
+    try:
+        couleur = np.array([255, 92, 124], np.float32)  # violet (BGR)
+        for i in range(n):
+            m = union[i]
+            cv2.imwrite(str(dossier_m / f"{i:05d}.png"), m)
+            img = _image(dossier, i).astype(np.float32)
+            a = (m > 0)[..., None] * 0.55
+            vue = img * (1 - a) + couleur * a
+            contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            vue = vue.astype(np.uint8)
+            cv2.drawContours(vue, contours, -1, (255, 255, 255), 2)
+            enc.ecrire(vue)
+            progression(90 + 10 * (i + 1) / n, f"Aperçu du suivi : image {i + 1}/{n}")
+        enc.fermer()
+    except Exception:
+        enc.tuer()
+        raise
+    presence = float((union.reshape(n, -1).max(axis=1) > 0).mean())
+    return {"presence": round(presence * 100, 1)}
+
+
+# --------------------------------------------------------------------------- étape 3 : masques + clean plate
+
+def _masques_importes(chemin: Path, v: dict, n: int, masques) -> None:
+    W, H = v["largeur"], v["hauteur"]
+    cmd = ["ffmpeg", "-v", "error", "-ss", f"{v['debut']:.3f}", "-i", str(chemin), "-t", f"{v['duree']:.3f}",
+           "-vf", f"scale={W}:{H}:flags=area", "-r", f"{v['fps']:.5f}", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    i, dernier = 0, np.zeros((H, W), np.uint8)
+    try:
+        while i < n:
+            buf = proc.stdout.read(W * H)
+            if len(buf) < W * H:
+                break
+            dernier = (np.frombuffer(buf, np.uint8).reshape(H, W) > 127).astype(np.uint8) * 255
+            masques[i] = dernier
+            i += 1
+    finally:
+        proc.stdout.close()
+        proc.kill()
+        proc.wait()
+    if i == 0:
+        raise ValueError("Impossible de lire la vidéo de masque importée.")
+    for j in range(i, n):  # masque plus court que la vidéo : on garde le dernier
+        masques[j] = dernier
+
+
+def traiter(dossier: Path, etat: dict, progression: Progression) -> dict:
+    p, v = etat["params"], etat["video"]
+    n, W, H, fps = v["n"], v["largeur"], v["hauteur"], v["fps"]
+    source = dossier / p["fichier"]
+    selection = p.get("selection", "auto")
+    fond_ia = p.get("fond") == "propainter"
 
     tmp_images, tmp_masques, tmp_tous = dossier / "_images.npy", dossier / "_masques.npy", dossier / "_tous.npy"
     encodeurs: list[Encodeur] = []
     images = masques = tous = al = plan = None
     try:
-        images = np.lib.format.open_memmap(tmp_images, mode="w+", dtype=np.uint8, shape=(n_max, H, W, 3))
-        tous = np.lib.format.open_memmap(tmp_tous, mode="w+", dtype=np.uint8, shape=(n_max, H, W))
-
-        progression(1, "Lecture de la vidéo")
-        n = 0
-        for img in _lire_images(source, debut, duree, W, H, fps):
-            if n >= n_max:
-                break
-            images[n] = img
-            n += 1
-        if n == 0:
-            raise ValueError("Impossible de lire des images dans cette vidéo.")
-        duree = n / fps
-
-        progression(4, "Chargement du modèle de détourage (le premier lancement le télécharge)")
-        session = _session(p["type"])
-        marge = int(round(float(p.get("marge", 1.5)) / 100 * W))
-        noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * marge + 1,) * 2) if marge > 0 else None
-        seuil = int(p.get("seuil", 110))
-        cibles = p.get("cibles") or []
-        fin_detourage = 55 if cibles else 60
+        images = np.lib.format.open_memmap(tmp_images, mode="w+", dtype=np.uint8, shape=(n, H, W, 3))
+        masques = np.lib.format.open_memmap(tmp_masques, mode="w+", dtype=np.uint8, shape=(n, H, W))
+        progression(1, "Lecture des images")
         for i in range(n):
-            tous[i] = _masque(images[i], session, seuil)
-            progression(5 + (fin_detourage - 5) * (i + 1) / n, f"Détourage des personnages : image {i + 1}/{n}")
+            images[i] = _image(dossier, i)
 
-        if cibles:
-            # Seulement les personnages choisis : on les retrouve là où l'utilisateur a cliqué, puis on les suit.
-            masques = np.lib.format.open_memmap(tmp_masques, mode="w+", dtype=np.uint8, shape=(n_max, H, W))
-            trouves = 0
-            for c, cible in enumerate(cibles):
-                depart = min(n - 1, max(0, int(round((float(cible["t"]) - debut) * fps))))
-                sel0 = _composante(np.asarray(tous[depart]), float(cible["x"]), float(cible["y"]))
-                if sel0 is None:
-                    continue
-                trouves += 1
-                progression(55 + 5 * c / len(cibles), f"Suivi du personnage {c + 1}/{len(cibles)}")
-                _suivre(tous, n, depart, sel0, W, masques)
-            if not trouves:
-                raise ValueError("Aucun personnage trouvé aux endroits cliqués. Cliquez bien au centre du personnage, "
-                                 "ou essayez un autre type de vidéo.")
+        # --- masques des personnes à enlever (et, pour la méthode rapide, de tous les personnages)
+        if selection == "manuelle":
+            if not (dossier / "masques" / f"{n - 1:05d}.png").exists():
+                raise ValueError("Lancez d'abord le suivi des personnes sélectionnées.")
+            for i in range(n):
+                masques[i] = cv2.imread(str(dossier / "masques" / f"{i:05d}.png"), cv2.IMREAD_GRAYSCALE)
+            fin_masques = 5
+        elif selection == "importee":
+            progression(2, "Lecture du masque importé")
+            _masques_importes(dossier / p["fichier_masque"], v, n, masques)
+            fin_masques = 5
         else:
-            masques = tous
+            progression(4, "Chargement du modèle de détourage (le premier lancement le télécharge)")
+            session = _session(p["type"])
+            seuil = int(p.get("seuil", 110))
+            cibles = p.get("cibles") or []
+            fin_masques = 30 if fond_ia else 55
+            fin_detourage = fin_masques - 5 if cibles else fin_masques
+            if cibles:
+                tous = np.lib.format.open_memmap(tmp_tous, mode="w+", dtype=np.uint8, shape=(n, H, W))
+            cible_det = tous if cibles else masques
+            for i in range(n):
+                cible_det[i] = _masque(images[i], session, seuil)
+                progression(5 + (fin_detourage - 5) * (i + 1) / n, f"Détourage des personnages : image {i + 1}/{n}")
+            if cibles:
+                # Seulement les personnages choisis : on les retrouve là où l'utilisateur a cliqué, puis on les suit.
+                trouves = 0
+                for c, cible in enumerate(cibles):
+                    depart = min(n - 1, max(0, int(round((float(cible["t"]) - v["debut"]) * fps))))
+                    sel0 = _composante(np.asarray(tous[depart]), float(cible["x"]), float(cible["y"]))
+                    if sel0 is None:
+                        continue
+                    trouves += 1
+                    progression(fin_detourage + 5 * c / len(cibles), f"Suivi du personnage {c + 1}/{len(cibles)}")
+                    _suivre(tous, n, depart, sel0, W, masques)
+                if not trouves:
+                    raise ValueError("Aucun personnage trouvé aux endroits cliqués. Cliquez bien au centre du personnage, "
+                                     "ou essayez un autre type de vidéo.")
 
-        couverture = 0.0
-        for i in range(n):
-            if noyau is not None:
+        marge = int(round(float(p.get("marge", 1.5)) / 100 * W))
+        if marge > 0:
+            noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * marge + 1,) * 2)
+            for i in range(n):
                 masques[i] = cv2.dilate(np.asarray(masques[i]), noyau)
-                if masques is not tous:
+                if tous is not None:
                     tous[i] = cv2.dilate(np.asarray(tous[i]), noyau)
-            couverture += float((np.asarray(masques[i]) > 0).mean())
-        couverture /= n
+        couverture = float(np.mean([(np.asarray(masques[i]) > 0).mean() for i in range(n)]))
 
-        # Le décor est analysé en ignorant tous les personnages, même ceux qu'on garde.
-        al = Aligneur(images, tous)
-        mode = p.get("mode", "auto")
-        if mode == "auto":
-            progression(61, "Analyse du mouvement de la caméra")
-            mode = detecter_mode(al, n, W, H)
+        # --- reconstruction du fond
+        mode = "propainter"
+        if fond_ia:
+            from .ia import clean_plate
 
-        plan = None
-        if mode == "fixe":
-            progression(63, "Reconstruction du décor vide")
-            plan = plan_vide(images, tous, n, H, W)
+            sorties = clean_plate.nettoyer(
+                images, masques, n,
+                lambda pct, msg: progression(fin_masques + (99 - fin_masques) * pct / 100, msg))
+        else:
+            # Le décor est analysé en ignorant tous les personnages, même ceux qu'on garde.
+            decor = tous if tous is not None else masques
+            al = Aligneur(images, decor)
+            mode = p.get("mode", "auto")
+            if mode == "auto":
+                progression(fin_masques + 1, "Analyse du mouvement de la caméra")
+                mode = detecter_mode(al, n, W, H)
+            plan = None
+            if mode == "fixe":
+                progression(fin_masques + 3, "Reconstruction du décor vide")
+                plan = plan_vide(images, decor, n, H, W)
+            flou = max(3, (marge // 2) * 2 + 1)
 
-        flou = max(3, (marge // 2) * 2 + 1)
+            def generer():
+                for i in range(n):
+                    img, m = np.asarray(images[i]), np.asarray(masques[i])
+                    if not m.any():
+                        yield img
+                        continue
+                    rempli = plan if mode == "fixe" else remplir_mobile(i, images, masques, al, n, H, W)
+                    a = cv2.GaussianBlur(m, (flou, flou), 0).astype(np.float32)[..., None] / 255.0
+                    a = np.maximum(a, (m > 0)[..., None].astype(np.float32))  # la personne reste entièrement cachée
+                    yield (img * (1 - a) + rempli * a).astype(np.uint8)
+
+            sorties = generer()
+
         encodeurs = [
-            Encodeur(dossier / "fond.mp4", W, H, fps, source, debut, duree),
+            Encodeur(dossier / "fond.mp4", W, H, fps, source, v["debut"], v["duree"]),
             Encodeur(dossier / "masque.mp4", W, H, fps),
-            Encodeur(dossier / "original.mp4", W, H, fps, source, debut, duree),
+            Encodeur(dossier / "original.mp4", W, H, fps, source, v["debut"], v["duree"]),
         ]
         fond_e, masque_e, original_e = encodeurs
-        for i in range(n):
-            img = np.asarray(images[i])
-            m = np.asarray(masques[i])
-            rempli = plan if mode == "fixe" else remplir_mobile(i, images, masques, al, n, H, W)
-            if m.any():
-                a = cv2.GaussianBlur(m, (flou, flou), 0).astype(np.float32)[..., None] / 255.0
-                a = np.maximum(a, (m > 0)[..., None].astype(np.float32))  # le personnage reste entièrement caché
-                sortie = (img * (1 - a) + rempli * a).astype(np.uint8)
-            else:
-                sortie = img
+        debut_fond = fin_masques + 5
+        for i, sortie in enumerate(sorties):
             fond_e.ecrire(sortie)
-            masque_e.ecrire(cv2.cvtColor(m, cv2.COLOR_GRAY2BGR))
-            original_e.ecrire(img)
+            masque_e.ecrire(cv2.cvtColor(np.asarray(masques[i]), cv2.COLOR_GRAY2BGR))
+            original_e.ecrire(np.asarray(images[i]))
             if i == n // 2:
                 cv2.imwrite(str(dossier / "apercu.jpg"), sortie, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            progression(65 + 34 * (i + 1) / n, f"Restauration du fond : image {i + 1}/{n}")
+            if not fond_ia:
+                progression(debut_fond + (99 - debut_fond) * (i + 1) / n, f"Restauration du fond : image {i + 1}/{n}")
         for e in encodeurs:
             e.fermer()
         encodeurs = []
@@ -467,7 +577,7 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
         for e in encodeurs:
             e.tuer()
         # Sous Windows, un fichier encore ouvert en mémoire ne peut pas être supprimé : on libère d'abord.
-        images = masques = tous = al = img = m = rempli = sel0 = None
+        images = masques = tous = al = plan = sorties = None
         gc.collect()
         for f in (tmp_images, tmp_masques, tmp_tous):
             try:
@@ -477,5 +587,6 @@ def traiter(dossier: Path, p: dict, progression: Progression) -> dict:
 
     return {
         "mode": mode, "images": n, "largeur": W, "hauteur": H, "fps": round(fps, 3),
-        "duree": round(duree, 2), "couverture": round(couverture * 100, 1), "audio": info["audio"],
+        "duree": round(v["duree"], 2), "couverture": round(couverture * 100, 1), "audio": v["audio"],
+        "selection": selection,
     }

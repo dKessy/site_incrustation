@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Atelier · Incrustation</title>
-  <link rel="stylesheet" href="/static/style.css?v=2">
+  <link rel="stylesheet" href="/static/style.css?v=3">
 </head>
 <body>
   <header class="barre-haut">
@@ -35,6 +35,25 @@
 
         <div class="grille" style="margin-top:1rem">
           <div class="champ">
+            <label for="selection">Personnes à enlever</label>
+            <select id="selection" name="selection">
+              <option value="manuelle">Au clic (SAM 2)</option>
+              <option value="auto">Toutes (automatique)</option>
+              <option value="importee">Masque importé (After Effects…)</option>
+            </select>
+          </div>
+          <div class="champ">
+            <label for="fond">Reconstruction du fond</label>
+            <select id="fond" name="fond">
+              <option value="propainter">IA ProPainter (lent)</option>
+              <option value="rapide">Rapide</option>
+            </select>
+          </div>
+          <div class="champ" id="champ-masque" hidden>
+            <label for="masque">Vidéo de masque (blanc = à enlever)</label>
+            <input type="file" id="masque" accept="video/*,.mov,.mkv,.avi" style="width:100%">
+          </div>
+          <div class="champ" id="champ-type">
             <label for="type">Type de vidéo</label>
             <select id="type" name="type">
               <option value="reel">Vraie vidéo (personnes filmées)</option>
@@ -42,7 +61,7 @@
               <option value="objet">Autre (animal, objet…)</option>
             </select>
           </div>
-          <div class="champ">
+          <div class="champ" id="champ-mode">
             <label for="mode">Caméra</label>
             <select id="mode" name="mode">
               <option value="auto">Détection automatique</option>
@@ -74,9 +93,10 @@
         </div>
         <p class="discret" style="font-size:.85rem">
           Augmentez la marge si des contours ou des ombres des personnages restent visibles.
+          <span id="aide-selection">Avec « Au clic », vous choisirez les personnes sur l'image juste après l'envoi.</span>
         </p>
 
-        <div class="champ" style="margin-top:1rem">
+        <div class="champ" id="champ-qui" style="margin-top:1rem">
           <label>Personnages à effacer</label>
           <div class="ligne" style="gap:1.2rem">
             <label class="case"><input type="radio" name="qui" value="tous" checked> Tous les personnages</label>
@@ -118,6 +138,6 @@
     </section>
   </main>
 
-  <script type="module" src="/static/atelier.js?v=2"></script>
+  <script type="module" src="/static/atelier.js?v=3"></script>
 </body>
 </html>

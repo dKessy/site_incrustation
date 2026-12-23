@@ -13,6 +13,27 @@ const barre = document.getElementById("envoi-barre");
 const etatEnvoi = document.getElementById("envoi-etat");
 let fichier = null;
 
+// options selon ce qui est installé sur le serveur et les choix faits
+const selSelection = document.getElementById("selection");
+const selFond = document.getElementById("fond");
+const champMasque = document.getElementById("masque");
+if (!moi.capacites.sam2) { selSelection.options[0].disabled = true; selSelection.value = "auto"; }
+if (!moi.capacites.propainter) { selFond.options[0].disabled = true; selFond.value = "rapide"; }
+function majChamps() {
+  const s = selSelection.value;
+  document.getElementById("champ-type").hidden = s !== "auto";
+  document.getElementById("champ-masque").hidden = s !== "importee";
+  document.getElementById("champ-mode").hidden = selFond.value !== "rapide";
+  document.getElementById("aide-selection").hidden = s !== "manuelle";
+  // choix par points sur la vidéo : seulement avec la détection automatique
+  document.getElementById("champ-qui").hidden = s !== "auto";
+  const choixPoints = form.querySelector('input[name="qui"]:checked')?.value === "choix";
+  document.getElementById("choix-zone").hidden = s !== "auto" || !choixPoints;
+}
+selSelection.addEventListener("change", majChamps);
+selFond.addEventListener("change", majChamps);
+majChamps();
+
 const marge = document.getElementById("marge");
 marge.addEventListener("input", () => (document.getElementById("marge-val").textContent = marge.value));
 
@@ -54,9 +75,9 @@ const btnChoix = document.getElementById("choix-lecture");
 let cibles = []; // { x, y, t, calque }
 let urlChoix = null;
 
-const modeChoix = () => form.querySelector('input[name="qui"]:checked').value === "choix";
+const modeChoix = () => form.selection.value === "auto" && form.querySelector('input[name="qui"]:checked').value === "choix";
 form.querySelectorAll('input[name="qui"]').forEach((r) => r.addEventListener("change", () => {
-  zoneChoix.hidden = !modeChoix();
+  majChamps();
   majChoix();
 }));
 
@@ -200,6 +221,11 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   if (!fichier) return;
   erreur.hidden = true;
+  if (selSelection.value === "importee" && !champMasque.files[0]) {
+    erreur.textContent = "Choisissez la vidéo de masque à importer.";
+    erreur.hidden = false;
+    return;
+  }
   if (modeChoix()) {
     const [a, b] = plageTraitee();
     const valides = cibles.filter((c) => c.t >= a - 0.05 && c.t <= b + 0.05);
@@ -213,7 +239,8 @@ form.addEventListener("submit", (e) => {
   }
   const fd = new FormData();
   fd.append("fichier", fichier);
-  for (const nom of ["type", "mode", "debut", "duree", "largeur", "marge"]) fd.append(nom, form[nom].value || "0");
+  if (selSelection.value === "importee") fd.append("masque", champMasque.files[0]);
+  for (const nom of ["selection", "fond", "type", "mode", "debut", "duree", "largeur", "marge"]) fd.append(nom, form[nom].value || "0");
   if (modeChoix()) {
     const [a, b] = plageTraitee();
     fd.append("cibles", JSON.stringify(cibles
@@ -243,6 +270,7 @@ form.addEventListener("submit", (e) => {
       return;
     }
     etatEnvoi.textContent = "Vidéo envoyée, traitement lancé.";
+    if (xhr.response?.params?.selection === "manuelle") return (location.href = `/selection?travail=${xhr.response.id}`);
     rafraichir();
   };
   xhr.onerror = () => {
@@ -258,8 +286,10 @@ form.addEventListener("submit", (e) => {
 const conteneur = document.getElementById("travaux");
 const cartes = new Map();
 const TYPES = { reel: "Vraie vidéo", anime: "Dessin animé", objet: "Autre" };
-const MODES = { auto: "caméra auto", fixe: "caméra fixe", mobile: "caméra qui bouge" };
-const STATUTS = { en_attente: "En attente", en_cours: "En cours", termine: "Terminé", erreur: "Erreur" };
+const MODES = { auto: "caméra auto", fixe: "caméra fixe", mobile: "caméra qui bouge", propainter: "clean plate IA" };
+const STATUTS = { en_attente: "En attente", en_cours: "En cours", termine: "Terminé", erreur: "Erreur", selection: "À sélectionner" };
+const SELECTIONS = { manuelle: "sélection au clic", auto: null, importee: "masque importé" };
+const ETAPES = { preparation: "Préparation", suivi: "Suivi des personnes", fond: "Clean plate" };
 
 function comparateur(t) {
   const base = `/api/travaux/${t.id}/`;
@@ -318,31 +348,40 @@ function majCarte(t) {
   c.badge.textContent = STATUTS[t.statut] || t.statut;
   const p = t.params;
   const r = t.resultat;
+  const sel = p.selection || "auto";
   c.meta.textContent = [
-    TYPES[p.type],
-    p.cibles?.length ? `${p.cibles.length} personnage${p.cibles.length > 1 ? "s" : ""} choisi${p.cibles.length > 1 ? "s" : ""}` : "tous les personnages",
-    r ? MODES[r.mode] + (p.mode === "auto" ? " (détectée)" : "") : MODES[p.mode],
+    sel === "auto" ? TYPES[p.type] : SELECTIONS[sel],
+    sel === "auto" ? (p.cibles?.length ? `${p.cibles.length} personnage${p.cibles.length > 1 ? "s" : ""} choisi${p.cibles.length > 1 ? "s" : ""}` : "tous les personnages") : null,
+    r ? MODES[r.mode] + (p.mode === "auto" && r.mode !== "propainter" ? " (détectée)" : "")
+      : p.fond === "propainter" ? MODES.propainter : MODES[p.mode],
     r ? `${r.duree} s · ${r.largeur}×${r.hauteur}` : null,
     moi.admin && moi.auth ? `par ${t.proprietaire}` : null, fmtDate(t.cree_le),
   ].filter(Boolean).join(" · ");
 
   const actif = t.statut === "en_attente" || t.statut === "en_cours";
-  c.prog.hidden = !(actif || t.statut === "erreur");
   c.prog.firstElementChild.hidden = !actif;
   c.prog.firstElementChild.firstElementChild.style.width = (t.progression || 0) + "%";
-  c.prog.lastElementChild.textContent = actif ? `${(t.progression || 0).toFixed(0)} % — ${t.message}` : t.message;
+  c.prog.hidden = !(actif || t.statut === "erreur" || t.statut === "selection");
+  c.prog.lastElementChild.textContent = actif
+    ? `${ETAPES[t.etape] || ""} · ${(t.progression || 0).toFixed(0)} % — ${t.message}` : t.message;
   c.prog.lastElementChild.style.color = t.statut === "erreur" ? "var(--erreur)" : "";
 
-  if (c.statut !== t.statut) {
-    c.statut = t.statut;
+  const cleEtat = `${t.statut}:${t.etape}:${t.suivi_ok}`;
+  if (c.statut !== cleEtat) {
+    c.statut = cleEtat;
     c.resultat.replaceChildren();
     if (t.statut === "termine") {
       c.resultat.append(comparateur(t));
       if (r && r.couverture === 0) c.resultat.append(el("p", { class: "message", style: "margin-top:.6rem" }, "Aucun personnage n'a été détecté. Essayez un autre type de vidéo."));
     }
     const base = `/api/travaux/${t.id}/`;
-    c.actions.replaceChildren(
+    const lienSelection = `/selection?travail=${t.id}`;
+    c.actions.replaceChildren(...[
+      t.statut === "selection" && el("a", { class: "bouton primaire petit", href: lienSelection },
+        t.suivi_ok ? "Vérifier et créer le clean plate" : "Sélectionner les personnes"),
+      actif && t.etape !== "preparation" && sel === "manuelle" && el("a", { class: "bouton petit", href: lienSelection }, "Suivre l'avancement"),
       t.statut === "termine" && el("a", { class: "bouton primaire petit", href: `/studio?travail=${t.id}` }, "Ouvrir dans le Studio"),
+      t.statut === "termine" && t.video && moi.capacites.sam2 && el("a", { class: "bouton petit", href: lienSelection }, "Modifier la sélection"),
       t.statut === "termine" && el("a", { class: "bouton petit", href: base + "fond.mp4?telecharger=1" }, "Télécharger le fond"),
       t.statut === "termine" && el("a", { class: "bouton petit", href: base + "masque.mp4?telecharger=1" }, "Masque"),
       (t.statut === "erreur" || t.statut === "termine") && el("button", {
@@ -360,7 +399,8 @@ function majCarte(t) {
           rafraichir();
         },
       }, "Supprimer"),
-    );
+    ].filter(Boolean));
+
   }
   return c.racine;
 }

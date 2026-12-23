@@ -167,3 +167,14 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 .puce { display: inline-flex; gap: .3rem; align-items: center; background: var(--fond); border: 1px solid var(--bord); border-radius: 99px; padding: .15rem .25rem .15rem .7rem; font-size: .88rem; }
 .puce.hors { border-color: var(--erreur); color: #ffb3bb; }
 .puce button { padding: .05rem .45rem; border-radius: 99px; font-size: .8rem; }
+
+/* ---------- sélection (SAM 2) */
+.selection-cadre #vue { display: block; width: 100%; height: auto; max-height: 78vh; object-fit: contain; margin: 0 auto; cursor: crosshair; }
+.chargement { position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,.7); padding: .25rem .6rem; border-radius: 6px; font-size: .8rem; }
+.objet { display: flex; align-items: center; gap: .4rem; padding: .3rem .4rem; border-radius: 8px; }
+.objet.actif { background: var(--surface-2); }
+.pastille { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: none; }
+.bascule { display: inline-flex; border: 1px solid var(--bord); border-radius: 9px; overflow: hidden; }
+.bascule button { border: 0; border-radius: 0; background: transparent; }
+.bascule button.actif { background: var(--accent); color: #fff; }
+.badge.selection { background: #3a2f12; color: #ffd98a; }

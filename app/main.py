@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import traitement
+from .ia import capacites
 
 log = logging.getLogger("incrustation")
 
@@ -42,7 +43,7 @@ DUREE_MAX = float(os.environ.get("MAX_DUREE", "60"))
 HTTPS = os.environ.get("HTTPS_ONLY", "0") == "1"
 
 EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".gif", ".mpg", ".mpeg", ".wmv", ".flv"}
-FICHIERS = {"fond.mp4", "masque.mp4", "original.mp4", "apercu.jpg"}
+FICHIERS = {"fond.mp4", "masque.mp4", "original.mp4", "apercu.jpg", "roto.mp4"}
 RE_ID = re.compile(r"^[0-9a-f]{12}$")
 RE_NOM = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
@@ -74,6 +75,8 @@ async def sans_cache_statique(request: Request, call_next):
     return reponse
 
 executeur = ThreadPoolExecutor(max_workers=int(os.environ.get("TRAVAUX_SIMULTANES", "1")))
+# La préparation (découpage en images) est rapide : file à part pour ne pas attendre un long clean plate.
+executeur_prepa = ThreadPoolExecutor(max_workers=2)
 _verrou_etat = threading.Lock()
 
 
@@ -178,6 +181,11 @@ def page_admin(request: Request):
     return _page("admin.html")
 
 
+@app.get("/selection", include_in_schema=False)
+def page_selection(request: Request):
+    return _page("selection.html") if courant(request) else RedirectResponse("/connexion")
+
+
 @app.get("/connexion", include_in_schema=False)
 def page_connexion(request: Request):
     return RedirectResponse("/") if courant(request) else _page("connexion.html")
@@ -188,7 +196,8 @@ def page_connexion(request: Request):
 @app.get("/api/moi")
 def moi(request: Request):
     u = courant(request)
-    return {"connecte": bool(u), "auth": AUTH, **(u or {}), "duree_max": DUREE_MAX, "max_mo": MAX_MO}
+    return {"connecte": bool(u), "auth": AUTH, **(u or {}), "duree_max": DUREE_MAX, "max_mo": MAX_MO,
+            "capacites": capacites()}
 
 
 @app.post("/api/connexion")
@@ -296,6 +305,13 @@ def supprimer_utilisateur(nom: str, request: Request):
 
 
 # --------------------------------------------------------------------------- travaux (vidéos)
+#
+# Cycle d'un travail :
+#   preparation (découpage en images)
+#     -> selection manuelle : statut « selection », l'utilisateur clique sur les personnes (SAM 2),
+#        lance le suivi (étape « suivi »), vérifie, corrige, puis lance le clean plate (étape « fond »)
+#     -> selection auto / masque importé : on enchaîne directement sur l'étape « fond »
+#   fond -> statut « termine »
 
 def _dossier(id_: str) -> Path:
     if not RE_ID.match(id_):
@@ -326,14 +342,24 @@ def ecrire_etat(id_: str, **maj) -> dict | None:
 def _travail_autorise(id_: str, u: dict) -> dict:
     _dossier(id_)
     etat = lire_etat(id_)
-    if not etat or (etat.get("proprietaire") != u["nom"] and not u["admin"]):
+    if not etat or etat.get("supprimer") or (etat.get("proprietaire") != u["nom"] and not u["admin"]):
         raise HTTPException(404, "Travail introuvable.")
     return etat
 
 
-def _executer(id_: str) -> None:
+def _occupe(etat: dict) -> bool:
+    return etat.get("statut") in ("en_attente", "en_cours")
+
+
+def _lancer(id_: str, etape: str, message: str = "En attente") -> dict | None:
+    etat = ecrire_etat(id_, statut="en_attente", etape=etape, progression=0, message=message, erreur=None)
+    (executeur_prepa if etape == "preparation" else executeur).submit(_executer, id_, etape)
+    return etat
+
+
+def _executer(id_: str, etape: str) -> None:
     try:
-        _executer_interne(id_)
+        _executer_interne(id_, etape)
     finally:
         # Une fois le traitement fini (ou planté), plus rien ne garde les fichiers temporaires ouverts.
         gc.collect()
@@ -345,9 +371,9 @@ def _executer(id_: str) -> None:
                 pass
 
 
-def _executer_interne(id_: str) -> None:
+def _executer_interne(id_: str, etape: str) -> None:
     etat = lire_etat(id_)
-    if not etat or etat.get("statut") != "en_attente":
+    if not etat or etat.get("statut") != "en_attente" or etat.get("etape") != etape:
         return
     ecrire_etat(id_, statut="en_cours", message="Démarrage", debut_le=time.time())
     dernier = [0.0]
@@ -361,27 +387,54 @@ def _executer_interne(id_: str) -> None:
             dernier[0] = t
             ecrire_etat(id_, progression=round(pct, 1), message=message)
 
+    dossier = TRAVAUX / id_
     try:
-        res = traitement.traiter(TRAVAUX / id_, etat["params"], progression)
-        e = ecrire_etat(id_, statut="termine", progression=100, message="Terminé", resultat=res, fini_le=time.time())
+        if etape == "preparation":
+            video = traitement.preparer(dossier, etat["params"], progression)
+            etat = ecrire_etat(id_, video=video)
+            if etat["params"]["selection"] == "manuelle":
+                ecrire_etat(id_, statut="selection", progression=100,
+                            message="Cliquez sur les personnes à enlever.")
+            else:
+                _lancer(id_, "fond")
+        elif etape == "suivi":
+            res = traitement.suivre(dossier, etat["video"], etat.get("objets") or [], progression)
+            ecrire_etat(id_, statut="selection", progression=100, suivi=res, suivi_ok=True,
+                        message="Suivi terminé : vérifiez-le, corrigez si besoin, puis créez le clean plate.")
+        elif etape == "fond":
+            res = traitement.traiter(dossier, etat, progression)
+            ecrire_etat(id_, statut="termine", progression=100, message="Terminé", resultat=res, fini_le=time.time())
+        e = lire_etat(id_)
         if e and e.get("supprimer"):
             raise traitement.Annule()
     except traitement.Annule:
-        shutil.rmtree(TRAVAUX / id_, ignore_errors=True)
+        shutil.rmtree(dossier, ignore_errors=True)
     except Exception as exc:  # on affiche l'erreur à l'utilisateur plutôt que de planter
-        log.error("Travail %s en échec :\n%s", id_, traceback.format_exc())
-        ecrire_etat(id_, statut="erreur", message=str(exc) or exc.__class__.__name__)
+        log.error("Travail %s (%s) en échec :\n%s", id_, etape, traceback.format_exc())
+        message = str(exc) or exc.__class__.__name__
+        if isinstance(exc, MemoryError):
+            message = "Mémoire insuffisante : choisissez un extrait plus court ou une qualité plus basse."
+        if etape == "suivi":  # on revient à la sélection pour pouvoir corriger
+            ecrire_etat(id_, statut="selection", erreur=message, message="Le suivi a échoué : " + message)
+        else:
+            ecrire_etat(id_, statut="erreur", message=message)
         e = lire_etat(id_)
         if e and e.get("supprimer"):
-            shutil.rmtree(TRAVAUX / id_, ignore_errors=True)
+            shutil.rmtree(dossier, ignore_errors=True)
 
 
 @app.on_event("startup")
 def reprise() -> None:
     for d in TRAVAUX.iterdir():
         e = lire_etat(d.name) if d.is_dir() else None
+        if e and e.get("supprimer"):
+            shutil.rmtree(d, ignore_errors=True)
+            continue
         if e and e.get("statut") in ("en_attente", "en_cours"):
-            ecrire_etat(d.name, statut="erreur", message="Interrompu : le serveur a redémarré. Relancez la vidéo.")
+            if e.get("etape") == "suivi":
+                ecrire_etat(d.name, statut="selection", message="Suivi interrompu (serveur redémarré) : relancez-le.")
+            else:
+                ecrire_etat(d.name, statut="erreur", message="Interrompu : le serveur a redémarré. Relancez la vidéo.")
         for tmp in d.glob("_*.npy") if d.is_dir() else []:
             tmp.unlink(missing_ok=True)
 
@@ -390,6 +443,9 @@ def reprise() -> None:
 async def creer_travail(
     request: Request,
     fichier: UploadFile = File(...),
+    masque: UploadFile | None = File(None),
+    selection: str = Form("auto"),
+    fond: str = Form("rapide"),
     type: str = Form("reel"),
     mode: str = Form("auto"),
     debut: float = Form(0),
@@ -399,6 +455,15 @@ async def creer_travail(
     cibles: str = Form(""),
 ):
     u = exiger(request)
+    cap = capacites()
+    if selection not in ("auto", "manuelle", "importee"):
+        raise HTTPException(400, "Mode de sélection inconnu.")
+    if selection == "manuelle" and not cap["sam2"]:
+        raise HTTPException(400, "La sélection au clic (SAM 2) n'est pas installée sur ce serveur.")
+    if fond not in ("rapide", "propainter"):
+        raise HTTPException(400, "Méthode de fond inconnue.")
+    if fond == "propainter" and not cap["propainter"]:
+        raise HTTPException(400, "Le clean plate IA (ProPainter) n'est pas installé sur ce serveur.")
     if type not in traitement.MODELES:
         raise HTTPException(400, "Type de vidéo inconnu.")
     liste_cibles = _lire_cibles(cibles)
@@ -408,23 +473,39 @@ async def creer_travail(
         raise HTTPException(400, "Qualité inconnue.")
     if not (0 <= marge <= 10 and debut >= 0 and duree >= 0):
         raise HTTPException(400, "Paramètres invalides.")
+    if selection == "importee" and (masque is None or not masque.filename):
+        raise HTTPException(400, "Ajoutez la vidéo de masque (noir et blanc) à importer.")
+
+    def extension(f: UploadFile) -> str:
+        ext = Path(Path(f.filename or "video").name).suffix.lower()
+        if ext not in EXTENSIONS:
+            raise HTTPException(400, f"Format non pris en charge ({ext or 'sans extension'}).")
+        return ext
+
     nom_fichier = Path(fichier.filename or "video").name
-    ext = Path(nom_fichier).suffix.lower()
-    if ext not in EXTENSIONS:
-        raise HTTPException(400, f"Format non pris en charge ({ext or 'sans extension'}).")
+    ext = extension(fichier)
+    ext_m = extension(masque) if selection == "importee" else None
 
     id_ = uuid.uuid4().hex[:12]
     dossier = TRAVAUX / id_
     dossier.mkdir(parents=True)
     total = 0
-    try:
-        with open(dossier / f"source{ext}", "wb") as f:
-            while bloc := await fichier.read(1 << 20):
+
+    async def enregistrer(f: UploadFile, chemin: Path) -> None:
+        nonlocal total
+        with open(chemin, "wb") as sortie:
+            while bloc := await f.read(1 << 20):
                 total += len(bloc)
                 if total > MAX_MO * 1024 * 1024:
                     raise HTTPException(413, f"Fichier trop lourd (maximum {MAX_MO} Mo).")
-                f.write(bloc)
+                sortie.write(bloc)
+
+    try:
+        await enregistrer(fichier, dossier / f"source{ext}")
         info = traitement.sonder(dossier / f"source{ext}")
+        if ext_m:
+            await enregistrer(masque, dossier / f"masque_source{ext_m}")
+            traitement.sonder(dossier / f"masque_source{ext_m}")
     except HTTPException:
         shutil.rmtree(dossier, ignore_errors=True)
         raise
@@ -434,14 +515,16 @@ async def creer_travail(
 
     etat = {
         "id": id_, "proprietaire": u["nom"], "nom_fichier": nom_fichier, "cree_le": time.time(),
-        "statut": "en_attente", "progression": 0, "message": "En attente",
+        "statut": "en_attente", "etape": "preparation", "progression": 0, "message": "En attente",
         "source": {k: info[k] for k in ("largeur", "hauteur", "fps", "duree", "audio")},
-        "params": {"fichier": f"source{ext}", "type": type, "mode": mode, "debut": debut,
-                   "duree": duree, "marge": marge, "largeur": largeur, "duree_max": DUREE_MAX,
-                   "cibles": liste_cibles},
+        "params": {"fichier": f"source{ext}", "selection": selection, "fond": fond, "type": type, "mode": mode,
+                   "debut": debut, "duree": duree, "marge": marge, "largeur": largeur, "duree_max": DUREE_MAX,
+                   "fichier_masque": f"masque_source{ext_m}" if ext_m else None,
+                   "cibles": liste_cibles if selection == "auto" else []},
+        "objets": [],
     }
     (dossier / "etat.json").write_text(json.dumps(etat, ensure_ascii=False))
-    executeur.submit(_executer, id_)
+    executeur_prepa.submit(_executer, id_, "preparation")
     return etat
 
 
@@ -506,24 +589,147 @@ def voir_travail(id_: str, request: Request):
     return _travail_autorise(id_, exiger(request))
 
 
+def _objets_valides(objets) -> list[dict]:
+    """Nettoie la sélection envoyée par la page (ids, clics, coordonnées)."""
+    if not isinstance(objets, list) or len(objets) > 20:
+        raise HTTPException(400, "Sélection invalide.")
+    res = []
+    for o in objets:
+        try:
+            clics = [{"image": int(c["image"]), "x": float(c["x"]), "y": float(c["y"]), "positif": bool(c["positif"])}
+                     for c in o.get("clics", [])[:500]]
+            res.append({"id": int(o["id"]), "nom": str(o.get("nom", ""))[:40], "clics": clics})
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "Sélection invalide.")
+        if not 1 <= res[-1]["id"] <= 250:
+            raise HTTPException(400, "Sélection invalide.")
+    return res
+
+
+def _video_prete(etat: dict) -> dict:
+    if not etat.get("video"):
+        raise HTTPException(409, "La vidéo est encore en préparation.")
+    return etat["video"]
+
+
+@app.get("/api/travaux/{id_}/images/{i}")
+def image_travail(id_: str, i: int, request: Request):
+    etat = _travail_autorise(id_, exiger(request))
+    v = _video_prete(etat)
+    if not 0 <= i < v["n"]:
+        raise HTTPException(404, "Image introuvable.")
+    return FileResponse(TRAVAUX / id_ / "images" / f"{i:05d}.jpg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/travaux/{id_}/masques/{i}")
+def masque_travail(id_: str, i: int, request: Request):
+    etat = _travail_autorise(id_, exiger(request))
+    chemin = TRAVAUX / id_ / "masques" / f"{i:05d}.png"
+    if not etat.get("suivi_ok") or not chemin.exists():
+        raise HTTPException(404, "Pas encore de suivi pour cette image.")
+    return FileResponse(chemin, headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/travaux/{id_}/apercu")
+async def apercu(id_: str, request: Request):
+    """Masque instantané (SAM 2) des personnes cliquées sur une image : PNG en niveaux de gris où la
+    valeur de chaque pixel est le numéro de la personne (0 = fond)."""
+    etat = _travail_autorise(id_, exiger(request))
+    v = _video_prete(etat)
+    if not capacites()["sam2"]:
+        raise HTTPException(400, "SAM 2 n'est pas installé sur ce serveur.")
+    d = await request.json()
+    i = int(d.get("image", 0))
+    if not 0 <= i < v["n"]:
+        raise HTTPException(400, "Image invalide.")
+    objets = _objets_valides(d.get("objets", []))
+    from starlette.concurrency import run_in_threadpool
+    from .ia import rotoscopie
+
+    try:
+        etiquettes = await run_in_threadpool(rotoscopie.apercu, TRAVAUX / id_ / "images", i, objets)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
+    except Exception as exc:
+        log.error("Aperçu SAM 2 en échec :\n%s", traceback.format_exc())
+        raise HTTPException(500, f"Erreur de SAM 2 : {exc}")
+    import cv2
+    from fastapi.responses import Response
+
+    ok, png = cv2.imencode(".png", etiquettes)
+    return Response(png.tobytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/travaux/{id_}/selection")
+async def enregistrer_selection(id_: str, request: Request):
+    etat = _travail_autorise(id_, exiger(request))
+    objets = _objets_valides((await request.json()).get("objets", []))
+    if _occupe(etat):
+        raise HTTPException(409, "Un traitement est en cours sur cette vidéo.")
+    ecrire_etat(id_, objets=objets)
+    return {"ok": True}
+
+
+@app.post("/api/travaux/{id_}/suivre")
+async def lancer_suivi(id_: str, request: Request):
+    etat = _travail_autorise(id_, exiger(request))
+    _video_prete(etat)
+    if not capacites()["sam2"]:
+        raise HTTPException(400, "SAM 2 n'est pas installé sur ce serveur.")
+    if _occupe(etat):
+        raise HTTPException(409, "Un traitement est déjà en cours sur cette vidéo.")
+    objets = _objets_valides((await request.json()).get("objets", []))
+    if not any(o["clics"] for o in objets):
+        raise HTTPException(400, "Cliquez d'abord sur au moins une personne à enlever.")
+    ecrire_etat(id_, objets=objets, suivi_ok=False)
+    return _lancer(id_, "suivi")
+
+
+@app.post("/api/travaux/{id_}/nettoyer")
+async def lancer_nettoyage(id_: str, request: Request):
+    etat = _travail_autorise(id_, exiger(request))
+    _video_prete(etat)
+    if _occupe(etat):
+        raise HTTPException(409, "Un traitement est déjà en cours sur cette vidéo.")
+    if not etat.get("suivi_ok"):
+        raise HTTPException(400, "Lancez d'abord le suivi des personnes sélectionnées.")
+    d = await request.json()
+    params = dict(etat["params"], selection="manuelle")
+    fond = d.get("fond", params.get("fond", "rapide"))
+    if fond not in ("rapide", "propainter") or (fond == "propainter" and not capacites()["propainter"]):
+        raise HTTPException(400, "Méthode de fond indisponible.")
+    try:
+        marge = float(d.get("marge", params.get("marge", 1.5)))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Marge invalide.")
+    if not 0 <= marge <= 10:
+        raise HTTPException(400, "Marge invalide.")
+    params.update(fond=fond, marge=marge)
+    if d.get("mode") in ("auto", "fixe", "mobile"):
+        params["mode"] = d["mode"]
+    ecrire_etat(id_, params=params, resultat=None)
+    return _lancer(id_, "fond")
+
+
 @app.post("/api/travaux/{id_}/relancer")
 def relancer(id_: str, request: Request):
     etat = _travail_autorise(id_, exiger(request))
-    if etat["statut"] not in ("erreur", "termine"):
+    if _occupe(etat):
         raise HTTPException(409, "Ce travail est déjà en cours.")
-    etat = ecrire_etat(id_, statut="en_attente", progression=0, message="En attente", resultat=None)
-    executeur.submit(_executer, id_)
-    return etat
+    if not etat.get("video"):
+        return _lancer(id_, "preparation")
+    if etat["params"].get("selection") == "manuelle" and not etat.get("suivi_ok"):
+        return ecrire_etat(id_, statut="selection", message="Cliquez sur les personnes à enlever.")
+    return _lancer(id_, "fond")
 
 
 @app.delete("/api/travaux/{id_}")
 def supprimer_travail(id_: str, request: Request):
     etat = _travail_autorise(id_, exiger(request))
-    if etat["statut"] == "en_cours":
-        ecrire_etat(id_, supprimer=True)  # le traitement s'arrête à la prochaine image
-    else:
-        ecrire_etat(id_, supprimer=True)
+    ecrire_etat(id_, supprimer=True)
+    if not _occupe(etat):
         shutil.rmtree(TRAVAUX / id_, ignore_errors=True)
+    # sinon le traitement s'arrête à la prochaine image et supprime le dossier
     return {"ok": True}
 
 
@@ -535,4 +741,4 @@ def fichier_travail(id_: str, nom: str, request: Request, telecharger: int = 0):
         raise HTTPException(404, "Fichier introuvable.")
     base = Path(etat.get("nom_fichier", "video")).stem
     return FileResponse(chemin, filename=f"{base}_{nom}" if telecharger else None,
-                        headers={"Cache-Control": "private, max-age=3600"})
+                        headers={"Cache-Control": "no-cache"})

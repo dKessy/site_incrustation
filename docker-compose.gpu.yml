@@ -1,0 +1,12 @@
+# Utilisation d'une carte graphique NVIDIA (beaucoup plus rapide pour SAM 2 et ProPainter) :
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+# Prérequis : pilote NVIDIA + NVIDIA Container Toolkit (sous Windows : Docker Desktop avec WSL 2).
+services:
+  incrustation:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
