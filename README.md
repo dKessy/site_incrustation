@@ -63,19 +63,34 @@ Au premier traitement, le modèle de détourage est téléchargé automatiquemen
 
 ### Outils d'IA (SAM 2 et ProPainter)
 
-Avec Docker, ils sont installés automatiquement. Avec Python, après les étapes ci-dessus :
+Avec Docker, ils sont installés automatiquement. Avec Python, il faut aussi
+[Git](https://git-scm.com/downloads) (sous Windows : `winget install Git.Git`, puis rouvrez le
+terminal). Dans le dossier du site, environnement `.venv` activé :
 
 ```bash
-pip install -r requirements-ia.txt
+pip install -r requirements-ia.txt setuptools wheel
 ```
 
-```bash
-pip install --no-build-isolation "git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4"
+Sous Windows (PowerShell) :
+
+```powershell
+$env:SAM2_BUILD_CUDA="0"; pip install --no-build-isolation "git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4"
 ```
+
+Sous Mac/Linux :
+
+```bash
+SAM2_BUILD_CUDA=0 pip install --no-build-isolation "git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4"
+```
+
+Puis ProPainter (même commande partout) :
 
 ```bash
 git clone https://github.com/sczhou/ProPainter ext/ProPainter
 ```
+
+Relancez le site : dans l'Atelier, « Au clic (SAM 2) » et « IA ProPainter » ne sont plus marqués
+« non installé ».
 
 Les modèles (environ 150 Mo pour SAM 2, 200 Mo pour ProPainter) sont téléchargés au premier usage
 dans `data/modeles/`.
